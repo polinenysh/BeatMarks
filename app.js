@@ -3,6 +3,7 @@ const TRACKS_DB_NAME = "beatmarks-audio-db";
 const TRACKS_STORE_NAME = "tracks";
 const INITIAL_TRACKS_STORE_NAME = "initialTracks";
 const LAST_TRACK_KEY = "beatmarks-last-track-id";
+const TRACK_RETURN_WINDOW_MS = 3000;
 
 const audioFile = document.getElementById("audioFile");
 const addTrackButton = document.getElementById("addTrackButton");
@@ -14,6 +15,9 @@ const backToLibrary = document.getElementById("backToLibrary");
 const playerDock = document.getElementById("playerDock");
 const miniPlayer = document.getElementById("miniPlayer");
 const miniTrackName = document.getElementById("miniTrackName");
+const miniTrackContent = document.getElementById("miniTrackContent");
+const miniPrevTrack = document.getElementById("miniPrevTrack");
+const miniNextTrack = document.getElementById("miniNextTrack");
 const openCurrentTrack = document.getElementById("openCurrentTrack");
 const miniPlayPauseButton = document.getElementById("miniPlayPauseButton");
 const trackName = document.getElementById("trackName");
@@ -59,6 +63,11 @@ let currentTrackId = localStorage.getItem(LAST_TRACK_KEY) || null;
 let currentObjectUrl = null;
 let seekPointerId = null;
 let dismissGesture = null;
+let miniSwipeGesture = null;
+let pendingTrackSwitch = null;
+let previousTrackPosition = null;
+let previousTrackTimer = null;
+let playbackStartTime = 0;
 let dbPromise = openTracksDb();
 
 init();
@@ -73,9 +82,12 @@ async function init() {
 }
 
 function showView(view) {
+  cancelTrackSwitch(true);
   dismissGesture = null;
-  document.body.classList.remove("is-dismissing-track");
   const trackIsOpen = view === "track";
+  const openingTrack = trackIsOpen && document.body.dataset.view !== "track";
+  document.body.classList.remove("is-dismissing-track", "is-opening-track");
+  document.body.classList.toggle("is-opening-track", openingTrack);
   document.body.dataset.view = view;
   libraryView.hidden = trackIsOpen;
   trackView.hidden = !trackIsOpen;
@@ -90,7 +102,7 @@ function showView(view) {
 }
 
 function dismissTrackView() {
-  if (document.body.dataset.view !== "track") return;
+  if (document.body.dataset.view !== "track" || document.body.classList.contains("is-opening-track")) return;
 
   dismissGesture = null;
   closeAllActionMenus();
@@ -446,6 +458,7 @@ async function deleteTrackFromDb(trackId) {
 }
 
 async function renameSavedTrack(track) {
+  cancelTrackSwitch(true);
   const enteredName = prompt("Название трека в приложении", getTrackDisplayName(track));
   if (enteredName === null) return;
 
@@ -562,7 +575,13 @@ async function renderSavedTracks() {
 }
 
 async function deleteSavedTrack(trackId) {
+  cancelTrackSwitch(trackId !== currentTrackId);
   await deleteTrackFromDb(trackId);
+
+  if (previousTrackPosition?.id === trackId) {
+    clearTimeout(previousTrackTimer);
+    previousTrackPosition = null;
+  }
 
   delete markersByTrack[trackId];
   saveMarkersByTrack();
@@ -576,6 +595,7 @@ async function deleteSavedTrack(trackId) {
       currentObjectUrl = null;
     }
 
+    playbackStartTime = 0;
     audio.removeAttribute("src");
     audio.load();
     setDisplayedTrackName("");
@@ -599,7 +619,14 @@ function getTrackBlob(track) {
   throw new Error("У сохранённого трека нет аудиоданных.");
 }
 
-function setAudioFromTrack(track, shouldPlay = true) {
+function getResumePosition(trackId) {
+  return previousTrackPosition?.id === trackId && Date.now() < previousTrackPosition.expiresAt
+    ? previousTrackPosition.time
+    : 0;
+}
+
+function setAudioFromTrack(track, shouldPlay = true, startTime = getResumePosition(track.id)) {
+  cancelTrackSwitch();
   if (currentObjectUrl) {
     URL.revokeObjectURL(currentObjectUrl);
   }
@@ -608,6 +635,7 @@ function setAudioFromTrack(track, shouldPlay = true) {
   currentTrackId = track.id;
   localStorage.setItem(LAST_TRACK_KEY, currentTrackId);
 
+  playbackStartTime = startTime;
   audio.src = currentObjectUrl;
   audio.load();
 
@@ -898,6 +926,7 @@ function importMarkersFromJson(file) {
 }
 
 function openJsonMenu() {
+  cancelTrackSwitch(true);
   dismissGesture = null;
   sideMenu.classList.add("open");
   menuBackdrop.classList.add("open");
@@ -908,20 +937,92 @@ function closeJsonMenu() {
   menuBackdrop.classList.remove("open");
 }
 
-async function switchTrack(direction) {
-  const tracks = await getAllTracksFromDb();
-  tracks.sort((a, b) => String(b.savedAt || "").localeCompare(String(a.savedAt || "")));
-  if (tracks.length === 0) {
-    alert("Сначала добавь трек.");
-    return;
-  }
+function setTrackSwitchBusy(busy) {
+  miniPlayer.setAttribute("aria-busy", String(busy));
+  [miniPrevTrack, miniNextTrack, miniPlayPauseButton, openCurrentTrack, prevTrack, nextTrack].forEach((button) => {
+    button.disabled = busy;
+  });
+}
 
-  const currentIndex = Math.max(0, tracks.findIndex((track) => track.id === currentTrackId));
-  const nextIndex = (currentIndex + direction + tracks.length) % tracks.length;
-  setAudioFromTrack(tracks[nextIndex], true);
+function cancelTrackSwitch(resumePrevious = false) {
+  const transition = pendingTrackSwitch;
+  if (!transition) return;
+
+  pendingTrackSwitch = null;
+  miniSwipeGesture = null;
+  delete miniTrackContent.dataset.switchPhase;
+  miniTrackName.textContent = trackName.textContent;
+  setTrackSwitchBusy(false);
+
+  if (resumePrevious && transition.wasPlaying && transition.fromId === currentTrackId) {
+    audio.play().catch(() => {
+      // Оставляем возможность продолжить трек кнопкой воспроизведения.
+    });
+  }
+}
+
+function completeTrackSwitch() {
+  const transition = pendingTrackSwitch;
+  if (!transition) return;
+
+  setAudioFromTrack(transition.track, true, transition.startTime);
+  clearTimeout(previousTrackTimer);
+  previousTrackPosition = {
+    id: transition.fromId,
+    time: transition.stopTime,
+    expiresAt: Date.now() + TRACK_RETURN_WINDOW_MS
+  };
+  previousTrackTimer = setTimeout(() => {
+    previousTrackPosition = null;
+  }, TRACK_RETURN_WINDOW_MS);
+}
+
+async function switchTrack(direction) {
+  if (pendingTrackSwitch) return;
+
+  const transition = { fromId: currentTrackId };
+  pendingTrackSwitch = transition;
+  setTrackSwitchBusy(true);
+
+  try {
+    const tracks = await getAllTracksFromDb();
+    if (pendingTrackSwitch !== transition || currentTrackId !== transition.fromId) return;
+
+    tracks.sort((a, b) => String(b.savedAt || "").localeCompare(String(a.savedAt || "")));
+    if (tracks.length === 0) {
+      cancelTrackSwitch();
+      alert("Сначала добавь трек.");
+      return;
+    }
+
+    const currentIndex = Math.max(0, tracks.findIndex((track) => track.id === currentTrackId));
+    transition.track = tracks[(currentIndex + direction + tracks.length) % tracks.length];
+    if (transition.track.id === currentTrackId) {
+      cancelTrackSwitch();
+      return;
+    }
+
+    transition.startTime = getResumePosition(transition.track.id);
+    transition.wasPlaying = !audio.paused;
+    audio.pause();
+    transition.stopTime = playbackStartTime || audio.currentTime;
+
+    if (document.body.dataset.view === "library") {
+      miniTrackContent.style.setProperty("--switch-direction", String(direction));
+      miniTrackContent.dataset.switchPhase = "out";
+    } else {
+      completeTrackSwitch();
+    }
+  } catch (error) {
+    if (pendingTrackSwitch !== transition) return;
+    cancelTrackSwitch(true);
+    console.error("Ошибка переключения трека:", error);
+    alert("Не удалось переключить трек. Попробуй ещё раз.");
+  }
 }
 
 addTrackButton.addEventListener("click", () => {
+  cancelTrackSwitch(true);
   audioFile.click();
 });
 
@@ -951,6 +1052,8 @@ audioFile.addEventListener("change", async () => {
     currentTrackId = makeTrackId(file);
     localStorage.setItem(LAST_TRACK_KEY, currentTrackId);
 
+    cancelTrackSwitch();
+    playbackStartTime = 0;
     audio.src = currentObjectUrl;
     audio.load();
 
@@ -967,7 +1070,13 @@ audioFile.addEventListener("change", async () => {
 });
 
 audio.addEventListener("timeupdate", updatePlayerTime);
-audio.addEventListener("loadedmetadata", updatePlayerTime);
+audio.addEventListener("loadedmetadata", () => {
+  if (playbackStartTime > 0) {
+    audio.currentTime = Math.min(playbackStartTime, audio.duration);
+    playbackStartTime = 0;
+  }
+  updatePlayerTime();
+});
 audio.addEventListener("durationchange", updatePlayerTime);
 
 audio.addEventListener("play", updatePlayPauseButton);
@@ -976,11 +1085,57 @@ audio.addEventListener("ended", updatePlayPauseButton);
 
 playPauseButton.addEventListener("click", togglePlayback);
 miniPlayPauseButton.addEventListener("click", togglePlayback);
+miniPrevTrack.addEventListener("click", () => switchTrack(-1));
+miniNextTrack.addEventListener("click", () => switchTrack(1));
+
+miniTrackContent.addEventListener("animationend", (event) => {
+  if (event.target !== miniTrackContent || !pendingTrackSwitch) return;
+
+  if (event.animationName === "switch-track-out" && miniTrackContent.dataset.switchPhase === "out") {
+    const track = pendingTrackSwitch.track;
+    miniTrackName.textContent = track.displayName || getTrackTitle(track.name);
+    miniTrackContent.dataset.switchPhase = "in";
+  } else if (event.animationName === "switch-track-in" && miniTrackContent.dataset.switchPhase === "in") {
+    completeTrackSwitch();
+  }
+});
+
+miniPlayer.addEventListener("touchstart", (event) => {
+  miniSwipeGesture = null;
+  if (miniPlayer.hidden || pendingTrackSwitch || sideMenu.classList.contains("open") || event.touches.length !== 1) return;
+
+  const touch = event.touches[0];
+  miniSwipeGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+}, { passive: true });
+
+miniPlayer.addEventListener("touchend", (event) => {
+  const gesture = miniSwipeGesture;
+  miniSwipeGesture = null;
+  if (!gesture) return;
+
+  const touch = Array.from(event.changedTouches).find((item) => item.identifier === gesture.id);
+  if (!touch) return;
+
+  const distanceX = touch.clientX - gesture.x;
+  const distanceY = Math.abs(touch.clientY - gesture.y);
+  if (Math.abs(distanceX) >= 48 && Math.abs(distanceX) > distanceY * 1.5) {
+    event.preventDefault();
+    switchTrack(distanceX < 0 ? 1 : -1);
+  }
+}, { passive: false });
+
+miniPlayer.addEventListener("touchcancel", () => {
+  miniSwipeGesture = null;
+}, { passive: true });
 openCurrentTrack.addEventListener("click", () => showView("track"));
 backToLibrary.addEventListener("click", dismissTrackView);
 
 trackView.addEventListener("animationend", (event) => {
-  if (event.target === trackView && event.animationName === "dismiss-track" && document.body.classList.contains("is-dismissing-track")) {
+  if (event.target !== trackView) return;
+
+  if (event.animationName === "reveal-track") {
+    document.body.classList.remove("is-opening-track");
+  } else if (event.animationName === "dismiss-track" && document.body.classList.contains("is-dismissing-track")) {
     showView("library");
   }
 });
@@ -1058,7 +1213,7 @@ importMarkersInput.addEventListener("change", () => {
 
 document.addEventListener("touchstart", (event) => {
   dismissGesture = null;
-  if (document.body.dataset.view !== "track" || sideMenu.classList.contains("open") || event.touches.length !== 1) return;
+  if (document.body.dataset.view !== "track" || document.body.classList.contains("is-opening-track") || sideMenu.classList.contains("open") || event.touches.length !== 1) return;
 
   const touch = event.touches[0];
   dismissGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY };

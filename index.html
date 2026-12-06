@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BeatMarks</title>
-  <meta name="theme-color" content="#111827" />
+  <meta name="theme-color" content="#000000" />
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
@@ -78,10 +78,14 @@
 
   <section id="miniPlayer" class="mini-player" aria-label="Текущий трек" hidden>
     <button id="openCurrentTrack" class="mini-track" type="button" aria-label="Открыть выбранный трек">
-      <span class="track-art" aria-hidden="true">♪</span>
-      <span id="miniTrackName" class="mini-track-name"></span>
+      <span id="miniTrackContent" class="mini-track-content">
+        <span class="track-art" aria-hidden="true">♪</span>
+        <span id="miniTrackName" class="mini-track-name"></span>
+      </span>
     </button>
+    <button id="miniPrevTrack" class="mini-control" type="button" aria-label="Предыдущий трек" title="Предыдущий трек"><span class="icon icon-previous" aria-hidden="true"></span></button>
     <button id="miniPlayPauseButton" class="mini-play" type="button" aria-label="Продолжить"><span class="icon icon-playback" aria-hidden="true"></span></button>
+    <button id="miniNextTrack" class="mini-control" type="button" aria-label="Следующий трек" title="Следующий трек"><span class="icon icon-next" aria-hidden="true"></span></button>
   </section>
 
   <section id="playerDock" class="player-dock" aria-label="Плеер" hidden>

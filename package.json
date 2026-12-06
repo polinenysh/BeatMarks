@@ -1,0 +1,10 @@
+{
+  "name": "beatmarks",
+  "private": true,
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "playwright": "1.57.0"
+  }
+}
