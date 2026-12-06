@@ -5,8 +5,17 @@ const INITIAL_TRACKS_STORE_NAME = "initialTracks";
 const LAST_TRACK_KEY = "beatmarks-last-track-id";
 
 const audioFile = document.getElementById("audioFile");
+const addTrackButton = document.getElementById("addTrackButton");
 const audio = document.getElementById("audio");
-const appTitle = document.getElementById("appTitle");
+const libraryView = document.getElementById("libraryView");
+const trackView = document.getElementById("trackView");
+const libraryTitle = document.getElementById("libraryTitle");
+const backToLibrary = document.getElementById("backToLibrary");
+const playerDock = document.getElementById("playerDock");
+const miniPlayer = document.getElementById("miniPlayer");
+const miniTrackName = document.getElementById("miniTrackName");
+const openCurrentTrack = document.getElementById("openCurrentTrack");
+const miniPlayPauseButton = document.getElementById("miniPlayPauseButton");
 const trackName = document.getElementById("trackName");
 const trackList = document.getElementById("trackList");
 const tracksCount = document.getElementById("tracksCount");
@@ -49,6 +58,7 @@ let markersByTrack = loadMarkersByTrack();
 let currentTrackId = localStorage.getItem(LAST_TRACK_KEY) || null;
 let currentObjectUrl = null;
 let seekPointerId = null;
+let dismissGesture = null;
 let dbPromise = openTracksDb();
 
 init();
@@ -60,6 +70,32 @@ async function init() {
   updatePlayerTime();
   updatePlayPauseButton();
   await initializeInitialTracks();
+}
+
+function showView(view) {
+  dismissGesture = null;
+  document.body.classList.remove("is-dismissing-track");
+  const trackIsOpen = view === "track";
+  document.body.dataset.view = view;
+  libraryView.hidden = trackIsOpen;
+  trackView.hidden = !trackIsOpen;
+  playerDock.hidden = !trackIsOpen;
+  backToLibrary.hidden = !trackIsOpen;
+  libraryTitle.hidden = trackIsOpen;
+  closeAllActionMenus();
+  closeJsonMenu();
+  updatePlayPauseButton();
+  window.scrollTo({ top: 0, behavior: "instant" });
+  (trackIsOpen ? backToLibrary : libraryTitle).focus({ preventScroll: true });
+}
+
+function dismissTrackView() {
+  if (document.body.dataset.view !== "track") return;
+
+  dismissGesture = null;
+  closeAllActionMenus();
+  closeJsonMenu();
+  document.body.classList.add("is-dismissing-track");
 }
 
 function formatTime(seconds) {
@@ -79,16 +115,16 @@ function formatTime(seconds) {
 
 function getTrackTitle(name) {
   const clean = String(name || "").trim();
-  if (!clean) return "Файл пока не выбран";
+  if (!clean) return "";
   return clean.replace(/\.[^/.]+$/, "");
 }
 
 function setDisplayedTrackName(name, displayName = "") {
   const title = displayName || getTrackTitle(name);
-  appTitle.textContent = title;
   trackName.textContent = title;
   trackName.title = title;
-  appTitle.title = title;
+  miniTrackName.textContent = title;
+  openCurrentTrack.setAttribute("aria-label", `Открыть трек ${title}`);
 }
 
 function getTrackDisplayName(track) {
@@ -461,40 +497,41 @@ async function renderSavedTracks() {
     if (tracks.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "Сохранённых треков пока нет. Загрузи первый MP3 ниже.";
+      empty.textContent = "Нет треков.";
       trackList.appendChild(empty);
       return;
     }
 
     tracks.forEach((track) => {
       const row = document.createElement("div");
-      row.className = "marker";
+      row.className = "track-row";
+      row.classList.toggle("is-current", track.id === currentTrackId);
       row.tabIndex = 0;
       row.setAttribute("role", "button");
       const displayName = getTrackDisplayName(track);
       row.setAttribute("aria-label", `Открыть трек ${displayName}`);
 
-      row.addEventListener("click", () => {
+      const openTrack = () => {
         if (track.id !== currentTrackId) setAudioFromTrack(track, true);
-        closeTrackMenu();
-      });
-
+        showView("track");
+      };
+      row.addEventListener("click", openTrack);
       row.addEventListener("keydown", (event) => {
         if (event.target === row && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();
-          if (track.id !== currentTrackId) setAudioFromTrack(track, true);
-          closeTrackMenu();
+          openTrack();
         }
       });
 
-      const size = document.createElement("div");
-      size.className = "marker-time";
-      size.textContent = formatFileSize(track.size);
+      const art = document.createElement("span");
+      art.className = "track-art";
+      art.setAttribute("aria-hidden", "true");
+      art.textContent = "♪";
 
       const title = document.createElement("div");
       title.className = "marker-label";
       title.title = displayName;
-      title.textContent = track.id === currentTrackId ? `▶ ${displayName}` : displayName;
+      title.textContent = displayName;
 
       const actions = createActionMenu("Действия с треком", [
         {
@@ -512,7 +549,7 @@ async function renderSavedTracks() {
         }
       ]);
 
-      row.append(size, title, actions.button, actions.menu);
+      row.append(art, title, actions.button, actions.menu);
       trackList.appendChild(row);
     });
   } catch {
@@ -522,16 +559,6 @@ async function renderSavedTracks() {
     empty.textContent = "Не удалось прочитать список сохранённых треков.";
     trackList.appendChild(empty);
   }
-}
-
-function formatFileSize(bytes) {
-  if (!Number.isFinite(bytes)) return "—";
-
-  const mb = bytes / 1024 / 1024;
-
-  if (mb >= 1) return `${mb.toFixed(1)} МБ`;
-
-  return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
 }
 
 async function deleteSavedTrack(trackId) {
@@ -553,7 +580,7 @@ async function deleteSavedTrack(trackId) {
     audio.load();
     setDisplayedTrackName("");
     updatePlayerTime();
-    updatePlayPauseButton();
+    showView("library");
   }
 
   await renderSavedTracks();
@@ -612,7 +639,7 @@ async function restoreLastTrack() {
     const track = await getTrackFromDb(currentTrackId);
 
     if (!track) {
-      setDisplayedTrackName("Файл пока не выбран");
+      setDisplayedTrackName("");
       currentTrackId = null;
       localStorage.removeItem(LAST_TRACK_KEY);
       return;
@@ -620,7 +647,7 @@ async function restoreLastTrack() {
 
     setAudioFromTrack(track, false);
   } catch {
-    setDisplayedTrackName("Файл пока не выбран");
+    setDisplayedTrackName("");
   }
 }
 
@@ -634,7 +661,7 @@ function renderMarkers() {
   if (!currentTrackId) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "Сначала выбери MP3-файл через меню. После этого метки будут здесь, как обложка в музыкальном приложении.";
+    empty.textContent = "Нет выбранного трека.";
     markerList.appendChild(empty);
     return;
   }
@@ -642,7 +669,7 @@ function renderMarkers() {
   if (markers.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "Меток для этого трека пока нет. Промотай вниз и добавь первую.";
+    empty.textContent = "Нет меток.";
     markerList.appendChild(empty);
     return;
   }
@@ -795,16 +822,27 @@ function updatePlayerTime() {
 }
 
 function updatePlayPauseButton() {
-  if (!audio.src || audio.paused) {
-    playPauseButton.textContent = "▶";
-    playPauseButton.classList.remove("is-pause");
-    playPauseButton.setAttribute("aria-label", "Продолжить");
-    playPauseButton.title = "Продолжить";
+  const isPlaying = Boolean(audio.src) && !audio.paused;
+  [playPauseButton, miniPlayPauseButton].forEach((button) => {
+    button.classList.toggle("is-pause", isPlaying);
+    button.setAttribute("aria-label", isPlaying ? "Пауза" : "Продолжить");
+    button.title = isPlaying ? "Пауза" : "Продолжить";
+  });
+  miniPlayer.hidden = document.body.dataset.view !== "library" || !audio.src;
+}
+
+function togglePlayback() {
+  if (!audio.src) {
+    alert("Сначала выбери трек.");
+    return;
+  }
+
+  if (audio.paused) {
+    audio.play().catch(() => {
+      alert("Не удалось запустить трек. Попробуй нажать Play в плеере.");
+    });
   } else {
-    playPauseButton.textContent = "⏸";
-    playPauseButton.classList.add("is-pause");
-    playPauseButton.setAttribute("aria-label", "Пауза");
-    playPauseButton.title = "Пауза";
+    audio.pause();
   }
 }
 
@@ -859,12 +897,13 @@ function importMarkersFromJson(file) {
   reader.readAsText(file);
 }
 
-function openTrackMenu() {
+function openJsonMenu() {
+  dismissGesture = null;
   sideMenu.classList.add("open");
   menuBackdrop.classList.add("open");
 }
 
-function closeTrackMenu() {
+function closeJsonMenu() {
   sideMenu.classList.remove("open");
   menuBackdrop.classList.remove("open");
 }
@@ -873,7 +912,7 @@ async function switchTrack(direction) {
   const tracks = await getAllTracksFromDb();
   tracks.sort((a, b) => String(b.savedAt || "").localeCompare(String(a.savedAt || "")));
   if (tracks.length === 0) {
-    alert("Сначала добавь MP3 через меню.");
+    alert("Сначала добавь трек.");
     return;
   }
 
@@ -881,6 +920,10 @@ async function switchTrack(direction) {
   const nextIndex = (currentIndex + direction + tracks.length) % tracks.length;
   setAudioFromTrack(tracks[nextIndex], true);
 }
+
+addTrackButton.addEventListener("click", () => {
+  audioFile.click();
+});
 
 audioFile.addEventListener("change", async () => {
   const file = audioFile.files && audioFile.files[0];
@@ -893,6 +936,7 @@ audioFile.addEventListener("change", async () => {
     const track = await saveTrackToDb(file);
 
     setAudioFromTrack(track, true);
+    showView("track");
     await renderSavedTracks();
   } catch (error) {
     console.error("Ошибка сохранения MP3:", error);
@@ -915,7 +959,7 @@ audioFile.addEventListener("change", async () => {
     });
 
     setDisplayedTrackName(file.name);
-
+    showView("track");
     renderMarkers();
     await renderSavedTracks();
     updatePlayPauseButton();
@@ -930,18 +974,14 @@ audio.addEventListener("play", updatePlayPauseButton);
 audio.addEventListener("pause", updatePlayPauseButton);
 audio.addEventListener("ended", updatePlayPauseButton);
 
-playPauseButton.addEventListener("click", () => {
-  if (!audio.src) {
-    alert("Сначала выбери MP3-файл.");
-    return;
-  }
+playPauseButton.addEventListener("click", togglePlayback);
+miniPlayPauseButton.addEventListener("click", togglePlayback);
+openCurrentTrack.addEventListener("click", () => showView("track"));
+backToLibrary.addEventListener("click", dismissTrackView);
 
-  if (audio.paused) {
-    audio.play().catch(() => {
-      alert("Не удалось запустить трек. Попробуй нажать Play в плеере.");
-    });
-  } else {
-    audio.pause();
+trackView.addEventListener("animationend", (event) => {
+  if (event.target === trackView && event.animationName === "dismiss-track" && document.body.classList.contains("is-dismissing-track")) {
+    showView("library");
   }
 });
 
@@ -987,9 +1027,9 @@ forward5.addEventListener("click", () => {
 
 prevTrack.addEventListener("click", () => switchTrack(-1));
 nextTrack.addEventListener("click", () => switchTrack(1));
-openMenu.addEventListener("click", openTrackMenu);
-closeMenu.addEventListener("click", closeTrackMenu);
-menuBackdrop.addEventListener("click", closeTrackMenu);
+openMenu.addEventListener("click", openJsonMenu);
+closeMenu.addEventListener("click", closeJsonMenu);
+menuBackdrop.addEventListener("click", closeJsonMenu);
 
 preRollSeconds.addEventListener("input", () => {
   savePreRollValue(preRollSeconds.value);
@@ -1016,12 +1056,39 @@ importMarkersInput.addEventListener("change", () => {
   importMarkersInput.value = "";
 });
 
+document.addEventListener("touchstart", (event) => {
+  dismissGesture = null;
+  if (document.body.dataset.view !== "track" || sideMenu.classList.contains("open") || event.touches.length !== 1) return;
+
+  const touch = event.touches[0];
+  dismissGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+}, { passive: true });
+
+document.addEventListener("touchend", (event) => {
+  const gesture = dismissGesture;
+  dismissGesture = null;
+  if (!gesture) return;
+
+  const touch = Array.from(event.changedTouches).find((item) => item.identifier === gesture.id);
+  if (!touch) return;
+
+  const distanceX = Math.abs(touch.clientX - gesture.x);
+  const distanceY = touch.clientY - gesture.y;
+  if (distanceY >= 72 && distanceY > distanceX * 1.5) {
+    dismissTrackView();
+  }
+}, { passive: true });
+
+document.addEventListener("touchcancel", () => {
+  dismissGesture = null;
+}, { passive: true });
+
 document.addEventListener("click", closeAllActionMenus);
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeAllActionMenus();
-    closeTrackMenu();
+    closeJsonMenu();
   }
 });
 

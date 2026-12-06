@@ -12,14 +12,28 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 
-<body>
-  <div class="topbar">
-    <div></div>
-    <h1 id="appTitle" class="app-title">Файл пока не выбран</h1>
-    <button id="openMenu" class="icon-button" type="button" aria-label="Открыть список треков">☰</button>
-  </div>
+<body data-view="library">
+  <header class="topbar">
+    <button id="backToLibrary" class="icon-button" type="button" aria-label="Все треки" hidden><span class="icon icon-chevron-down" aria-hidden="true"></span></button>
+    <h1 id="libraryTitle" class="app-title" tabindex="-1">Треки</h1>
+    <button id="openMenu" class="icon-button" type="button" aria-label="Открыть меню JSON"><span class="icon icon-menu" aria-hidden="true"></span></button>
+  </header>
 
-  <main class="app">
+  <main id="libraryView" class="app library-view">
+    <span id="tracksCount" class="markers-count">0 шт.</span>
+    <p id="initialTracksStatus" class="status-message" role="status" hidden></p>
+    <button id="retryInitialTracks" type="button" class="ghost" hidden>Повторить загрузку</button>
+    <div class="track-list">
+      <div id="trackList"></div>
+      <button id="addTrackButton" class="track-row add-track" type="button">
+        <span class="track-art" aria-hidden="true">+</span>
+        <span class="marker-label">Добавить трек</span>
+      </button>
+    </div>
+    <input id="audioFile" class="hidden-file" type="file" accept="audio/mpeg,audio/mp3,audio/*" />
+  </main>
+
+  <main id="trackView" class="app track-view" hidden>
     <section class="cover-card" aria-label="Метки текущего трека">
       <div class="markers-stage-header">
         <h2>Метки</h2>
@@ -31,11 +45,7 @@
     </section>
 
     <section class="track-info">
-      <div class="track-thumb">♪</div>
-      <div>
-        <p id="trackName" class="track-name">Файл пока не выбран.</p>
-        <p class="track-subtitle">Нажми меню, чтобы выбрать или добавить трек</p>
-      </div>
+      <h1 id="trackName" class="track-name"></h1>
     </section>
 
     <details id="markerForm" class="card marker-form">
@@ -43,16 +53,15 @@
       <div class="form-grid">
         <div>
           <label for="markerLabel">Название метки</label>
-          <input id="markerLabel" type="text" placeholder="Название метки" />
+          <input id="markerLabel" type="text" />
         </div>
 
         <div class="small-grid">
           <div>
             <label for="markerTime">Секунда</label>
-            <input id="markerTime" type="number" min="0" step="0.1" placeholder="Например: 72" />
+            <input id="markerTime" type="number" min="0" step="0.1" />
           </div>
-          <div>
-            <label>&nbsp;</label>
+          <div class="current-time-action">
             <button id="useCurrentTime" type="button" class="ghost">Взять текущее время</button>
           </div>
         </div>
@@ -62,15 +71,20 @@
         <button id="addMarker" type="button" class="primary">Добавить метку</button>
         <button id="clearForm" type="button">Очистить поля</button>
       </div>
-
-      <p class="hint">Метки открываются простым нажатием на поле метки. Для изменения или удаления жми ⋯ справа.</p>
     </details>
-
   </main>
 
-  <section class="player-dock" aria-label="Плеер">
-    <audio id="audio" preload="metadata"></audio>
+  <audio id="audio" preload="metadata"></audio>
 
+  <section id="miniPlayer" class="mini-player" aria-label="Текущий трек" hidden>
+    <button id="openCurrentTrack" class="mini-track" type="button" aria-label="Открыть выбранный трек">
+      <span class="track-art" aria-hidden="true">♪</span>
+      <span id="miniTrackName" class="mini-track-name"></span>
+    </button>
+    <button id="miniPlayPauseButton" class="mini-play" type="button" aria-label="Продолжить"><span class="icon icon-playback" aria-hidden="true"></span></button>
+  </section>
+
+  <section id="playerDock" class="player-dock" aria-label="Плеер" hidden>
     <input id="progressBar" class="progress" type="range" min="0" max="100" step="any" value="0" aria-label="Позиция трека" disabled />
 
     <div class="time-row">
@@ -79,42 +93,34 @@
     </div>
 
     <div class="player-controls">
-      <button id="prevTrack" type="button" class="control-btn" aria-label="Предыдущий трек" title="Предыдущий трек">⏮</button>
+      <button id="prevTrack" type="button" class="control-btn" aria-label="Предыдущий трек" title="Предыдущий трек"><span class="icon icon-previous" aria-hidden="true"></span></button>
       <button id="back5" type="button" class="control-btn seek-btn" aria-label="Назад на 5 секунд" title="Назад на 5 секунд">−5</button>
-      <button id="playPauseButton" type="button" class="play-main" aria-label="Продолжить" title="Продолжить">▶</button>
+      <button id="playPauseButton" type="button" class="play-main" aria-label="Продолжить" title="Продолжить"><span class="icon icon-playback" aria-hidden="true"></span></button>
       <button id="forward5" type="button" class="control-btn seek-btn" aria-label="Вперёд на 5 секунд" title="Вперёд на 5 секунд">+5</button>
-      <button id="nextTrack" type="button" class="control-btn" aria-label="Следующий трек" title="Следующий трек">⏭</button>
+      <button id="nextTrack" type="button" class="control-btn" aria-label="Следующий трек" title="Следующий трек"><span class="icon icon-next" aria-hidden="true"></span></button>
     </div>
 
     <div class="pre-roll-wrap">
       <label for="preRollSeconds">Запускать метки на сколько секунд раньше</label>
-      <input id="preRollSeconds" type="number" min="0" step="0.5" placeholder="Например: 3" />
+      <input id="preRollSeconds" type="number" min="0" step="0.5" />
     </div>
   </section>
 
   <div id="menuBackdrop" class="menu-backdrop"></div>
-  <aside id="sideMenu" class="side-menu" aria-label="Меню треков">
+  <aside id="sideMenu" class="side-menu" aria-label="Меню JSON">
     <div class="menu-head">
-      <h2>Сохранённые треки</h2>
-      <button id="closeMenu" class="icon-button" type="button" aria-label="Закрыть меню">×</button>
+      <h2>JSON</h2>
+      <button id="closeMenu" class="icon-button" type="button" aria-label="Закрыть меню"><span class="icon icon-close" aria-hidden="true"></span></button>
     </div>
-    <span id="tracksCount" class="markers-count">0 шт.</span>
-    <p id="initialTracksStatus" class="hint" role="status" hidden></p>
-    <button id="retryInitialTracks" type="button" class="ghost" hidden>Повторить загрузку</button>
-    <div id="trackList" class="marker-list"></div>
 
-    <div class="card">
-      <h2>Импорт и экспорт JSON</h2>
-      <div class="buttons">
-        <button id="exportMarkers" type="button" class="ghost">Экспорт JSON</button>
-        <button id="importMarkersButton" type="button" class="ghost">Импорт JSON</button>
-        <button id="jsonFormatButton" type="button" class="ghost" aria-expanded="false" aria-controls="jsonFormatHelp">Формат JSON</button>
-      </div>
-      <input id="importMarkersInput" class="hidden-file" type="file" accept="application/json,.json" />
-      <p class="hint">JSON нужен, чтобы перенести список меток на другое устройство или сделать резервную копию.</p>
-      <div id="jsonFormatHelp" hidden>
-        <p class="hint">Выбери MP3-файл и импортируй массив меток. Он заменит метки выбранного трека.</p>
-        <pre class="json-example" tabindex="0" aria-label="Пример JSON для выбранного трека"><code>[
+    <div class="buttons">
+      <button id="exportMarkers" type="button" class="ghost">Экспорт JSON</button>
+      <button id="importMarkersButton" type="button" class="ghost">Импорт JSON</button>
+      <button id="jsonFormatButton" type="button" class="ghost" aria-expanded="false" aria-controls="jsonFormatHelp">Формат JSON</button>
+    </div>
+    <input id="importMarkersInput" class="hidden-file" type="file" accept="application/json,.json" />
+    <div id="jsonFormatHelp" hidden>
+      <pre class="json-example" tabindex="0" aria-label="Пример JSON для выбранного трека"><code>[
   {
     "label": "Вступление",
     "time": 0
@@ -124,16 +130,6 @@
     "time": 72.5
   }
 ]</code></pre>
-        <p class="hint"><code>label</code> — название метки. <code>time</code> — время в секундах от начала трека, можно с дробной частью. Сохрани массив в файл с расширением <code>.json</code>.</p>
-        <p class="hint">Файл из «Экспорт JSON» тоже поддерживается. При его импорте заменяются метки всех треков.</p>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Добавить новый MP3</h2>
-      <label for="audioFile">MP3-файл</label>
-      <input id="audioFile" type="file" accept="audio/mpeg,audio/mp3,audio/*" />
-      <p class="hint">После загрузки файл появится в списке сохранённых треков.</p>
     </div>
   </aside>
   <script src="./app.js"></script>
