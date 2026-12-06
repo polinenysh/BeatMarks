@@ -158,6 +158,19 @@ function getTrackDisplayName(track) {
   return track.displayName || getTrackTitle(track.name);
 }
 
+function updateMediaSessionTrack(track) {
+  if (!("mediaSession" in navigator) || typeof MediaMetadata !== "function") return;
+
+  navigator.mediaSession.metadata = track ? new MediaMetadata({
+    title: getTrackDisplayName(track),
+    artwork: [{
+      src: new URL("./icon-512.png", document.baseURI).href,
+      sizes: "512x512",
+      type: "image/png"
+    }]
+  }) : null;
+}
+
 function closeAllActionMenus() {
   document.querySelectorAll(".marker-action-menu.open").forEach((menu) => {
     menu.classList.remove("open");
@@ -596,6 +609,7 @@ async function renameSavedTrack(track, enteredName) {
       updateCachedTrack(renamedTrack);
       if (track.id === currentTrackId) {
         setDisplayedTrackName(renamedTrack.name, renamedTrack.displayName);
+        updateMediaSessionTrack(renamedTrack);
         renameTrackName.value = getTrackDisplayName(renamedTrack);
       }
     }
@@ -722,6 +736,7 @@ async function deleteSavedTrack(trackId) {
     playbackStartTime = 0;
     audio.removeAttribute("src");
     audio.load();
+    updateMediaSessionTrack(null);
     setDisplayedTrackName("");
     updatePlayerTime();
     showView("library");
@@ -764,6 +779,7 @@ function setAudioFromTrack(track, shouldPlay = true, startTime = getResumePositi
   playbackStartTime = startTime;
   audio.src = currentObjectUrl;
   audio.load();
+  updateMediaSessionTrack(track);
 
   if (shouldPlay) {
     audio.play().catch(() => {
@@ -1195,6 +1211,7 @@ audioFile.addEventListener("change", async () => {
     playbackStartTime = 0;
     audio.src = currentObjectUrl;
     audio.load();
+    updateMediaSessionTrack({ name: file.name });
 
     audio.play().catch(() => {
       // Браузер может запретить автозапуск.

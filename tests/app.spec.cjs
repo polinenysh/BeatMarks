@@ -102,6 +102,7 @@ test("контекстное меню переименовывает и удал
   await openTrack(page, loco);
   await pauseAudio(page);
   const id = await selectedId(page);
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Loco");
   await expect(page.locator("#openMenu")).toHaveAttribute("aria-label", "Открыть меню трека");
   await openJson(page);
   await expect(page.locator("#menuTitle")).toHaveText("Меню трека");
@@ -114,6 +115,7 @@ test("контекстное меню переименовывает и удал
   await expect(page.locator("#trackName")).toHaveText("Урок 1.2");
   await expect(page.locator("#saveTrackName")).toBeEnabled();
   await expect(page.locator("#miniTrackName")).toHaveText("Урок 1.2");
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Урок 1.2");
   expect(await selectedId(page)).toBe(id);
   const record = await page.evaluate((trackId) => new Promise((resolve, reject) => {
     const request = indexedDB.open("beatmarks-audio-db");
@@ -130,11 +132,18 @@ test("контекстное меню переименовывает и удал
     };
   }), id);
   expect(record).toEqual({ id, name: loco, displayName: "Урок 1.2" });
+  await loadLibrary(page);
+  await readyAudio(page);
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Урок 1.2");
+  expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(true);
+  await openTrack(page, "Урок 1.2");
+  await openJson(page);
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#deleteCurrentTrack").click();
   await expect(page.locator("#libraryView")).toBeVisible();
   await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length - 1);
   await expect(page.locator("#miniPlayer")).toBeHidden();
+  expect(await page.evaluate(() => navigator.mediaSession.metadata)).toBeNull();
   expect((await markerStorage(page))[id]).toBeUndefined();
   await loadLibrary(page, { count: catalog.length - 1 });
   await expect(trackRow(page, "Урок 1.2")).toHaveCount(0);
@@ -298,6 +307,15 @@ test("повтор ручной загрузки продолжает части
 
 test("импорт MP3, переименование, повторный импорт и удаление", async ({ page }, testInfo) => {
   await loadLibrary(page, { seed: true });
+  const previousTitle = await page.evaluate(() => navigator.mediaSession.metadata?.title);
+  await page.locator("#audioFile").evaluate((input) => {
+    input.addEventListener("change", () => {
+      window.pendingImportMetadata = {
+        displayedName: document.getElementById("trackName").textContent,
+        title: navigator.mediaSession.metadata?.title
+      };
+    }, { once: true });
+  });
   const file = testInfo.outputPath("Practice.Mix.mp3");
   await copyFile(path.join(root, "tracks/loco.mp3"), file);
   const chooser = page.waitForEvent("filechooser");
@@ -305,6 +323,10 @@ test("импорт MP3, переименование, повторный имп�
   await (await chooser).setFiles(file);
   await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
   await expect(page.locator("#trackName")).toHaveText("Practice.Mix");
+  expect(await page.evaluate(() => window.pendingImportMetadata)).toEqual({
+    displayedName: "Сохраняю файл...", title: previousTitle
+  });
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Practice.Mix");
   await readyAudio(page);
   await pauseAudio(page);
   const id = await selectedId(page);

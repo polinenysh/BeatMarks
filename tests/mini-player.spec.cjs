@@ -108,22 +108,25 @@ test("новый источник и воспроизведение появля
       window.miniEvents.push({ kind: "source", source: audio.getAttribute("src") });
     }).observe(audio, { attributes: true, attributeFilter: ["src"] });
     audio.addEventListener("play", () => {
-      window.miniEvents.push({ kind: "play", source: audio.getAttribute("src") });
+      window.miniEvents.push({ kind: "play", source: audio.getAttribute("src"), title: navigator.mediaSession.metadata?.title });
     });
   });
   await page.locator("#miniNextTrack").click();
   await expect(page.locator("#miniTrackContent")).toHaveAttribute("data-switch-phase", "out");
   expect(await selectedId(page)).toBe(previous.id);
   expect(await page.locator("#audio").getAttribute("src")).toBe(source);
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe(loco);
   await finishPhase(page, "out");
   await expect(page.locator("#miniTrackContent")).toHaveAttribute("data-switch-phase", "in");
   await expect(page.locator("#miniTrackName")).toHaveText(previous.next);
   expect(await selectedId(page)).toBe(previous.id);
   expect(await page.locator("#audio").getAttribute("src")).toBe(source);
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe(loco);
   expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(true);
   expect((await page.evaluate(() => window.miniEvents)).map((event) => event.kind)).toEqual(["switch-track-out"]);
   await finishPhase(page, "in");
   await expect(trackRow(page, previous.next)).toHaveClass(/is-current/);
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe(previous.next);
   await expect.poll(() => page.evaluate(() => window.miniEvents.map((event) => event.kind))).toEqual([
     "switch-track-out", "switch-track-in", "source", "play"
   ]);
@@ -134,6 +137,7 @@ test("новый источник и воспроизведение появля
   }
   expect(events[2].source).not.toBe(source);
   expect(events[3].source).toBe(events[2].source);
+  expect(events[3].title).toBe(previous.next);
 });
 
 test("свайпы влево и вправо переключают трек без открытия деталей", async ({ page }, testInfo) => {
@@ -211,6 +215,7 @@ test("открытие текущей строки отменяет перехо
   expect(await selectedId(page)).toBe(previous.id);
   expect(await page.locator("#audio").getAttribute("src")).toBe(source);
   await expect(page.locator("#miniTrackName")).toHaveText("Loco");
+  expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe(loco);
   await expect(page.locator("#miniPlayer")).toHaveAttribute("aria-busy", "false");
   await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.paused)).toBe(false);
 });
