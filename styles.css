@@ -702,13 +702,14 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   box-shadow: -24px 0 60px rgba(0,0,0,0.35);
   transform: translateX(105%);
   transition: transform 0.22s ease;
+  pointer-events: none;
   overflow-y: auto;
   overflow-x: hidden;
 }
 
 #useCurrentTime { width: 100%; }
 
-.side-menu.open { transform: translateX(0); }
+.side-menu.open { transform: translateX(0); pointer-events: auto; }
 
 .menu-head {
   display: flex;

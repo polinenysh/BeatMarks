@@ -4,6 +4,7 @@ const TRACKS_STORE_NAME = "tracks";
 const INITIAL_TRACKS_STORE_NAME = "initialTracks";
 const LAST_TRACK_KEY = "beatmarks-last-track-id";
 const TRACK_RETURN_WINDOW_MS = 3000;
+const DEFAULT_PRE_ROLL_SECONDS = 3;
 
 const audioFile = document.getElementById("audioFile");
 const addTrackButton = document.getElementById("addTrackButton");
@@ -62,6 +63,7 @@ const renameTrackForm = document.getElementById("renameTrackForm");
 const renameTrackName = document.getElementById("renameTrackName");
 const saveTrackName = document.getElementById("saveTrackName");
 const deleteCurrentTrack = document.getElementById("deleteCurrentTrack");
+const downloadTrackButton = document.getElementById("downloadTrackButton");
 const resetTracksButton = document.getElementById("resetTracksButton");
 const prevTrack = document.getElementById("prevTrack");
 const nextTrack = document.getElementById("nextTrack");
@@ -72,6 +74,7 @@ if (preRollSeconds) preRollSeconds.value = String(preRollValue);
 let markersByTrack = loadMarkersByTrack();
 let currentTrackId = localStorage.getItem(LAST_TRACK_KEY) || null;
 let currentObjectUrl = null;
+let currentFileName = "";
 let seekPointerId = null;
 let dismissGesture = null;
 let markersDismissArmed = false;
@@ -214,8 +217,8 @@ function createActionMenu(label, actions) {
 }
 
 function loadPreRollValue() {
-  const saved = Number(localStorage.getItem("beatmarks-pre-roll-seconds") || "0");
-  return Number.isFinite(saved) && saved >= 0 ? saved : 0;
+  const saved = Number(localStorage.getItem("beatmarks-pre-roll-seconds") || DEFAULT_PRE_ROLL_SECONDS);
+  return Number.isFinite(saved) && saved >= 0 ? saved : DEFAULT_PRE_ROLL_SECONDS;
 }
 
 function savePreRollValue(value) {
@@ -734,6 +737,7 @@ async function deleteSavedTrack(trackId) {
     }
 
     playbackStartTime = 0;
+    currentFileName = "";
     audio.removeAttribute("src");
     audio.load();
     updateMediaSessionTrack(null);
@@ -777,6 +781,7 @@ function setAudioFromTrack(track, shouldPlay = true, startTime = getResumePositi
   localStorage.setItem(LAST_TRACK_KEY, currentTrackId);
 
   playbackStartTime = startTime;
+  currentFileName = track.name;
   audio.src = currentObjectUrl;
   audio.load();
   updateMediaSessionTrack(track);
@@ -1017,6 +1022,15 @@ function togglePlayback() {
   }
 }
 
+function downloadFile(url, fileName) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 function exportMarkersToJson() {
   const data = JSON.stringify({
     version: 2,
@@ -1026,15 +1040,7 @@ function exportMarkersToJson() {
 
   const blob = new Blob([data], { type: "application/json" });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-
-  a.href = url;
-  a.download = "beatmarks-markers.json";
-
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-
+  downloadFile(url, "beatmarks-markers.json");
   URL.revokeObjectURL(url);
 }
 
@@ -1080,6 +1086,7 @@ function updateSideMenu() {
   renameTrackName.disabled = !track;
   saveTrackName.disabled = !track;
   deleteCurrentTrack.disabled = !track;
+  downloadTrackButton.disabled = !currentObjectUrl || !currentFileName;
 }
 
 function openSideMenu() {
@@ -1209,6 +1216,7 @@ audioFile.addEventListener("change", async () => {
 
     cancelTrackSwitch();
     playbackStartTime = 0;
+    currentFileName = file.name;
     audio.src = currentObjectUrl;
     audio.load();
     updateMediaSessionTrack({ name: file.name });
@@ -1353,6 +1361,13 @@ renameTrackForm.addEventListener("submit", async (event) => {
   } finally {
     saveTrackName.disabled = false;
   }
+});
+
+downloadTrackButton.addEventListener("click", () => {
+  if (!currentObjectUrl || !currentFileName) return;
+
+  const fileName = /\.[^/.]+$/.test(currentFileName) ? currentFileName : `${currentFileName}.mp3`;
+  downloadFile(currentObjectUrl, fileName);
 });
 
 deleteCurrentTrack.addEventListener("click", async () => {

@@ -19,6 +19,28 @@ async function trackAction(page, name, action) {
   await row.getByRole("button", { name: action, exact: true }).click();
 }
 
+async function expectAudioDownload(page, testInfo, filename, originalFile) {
+  const audio = page.locator("#audio");
+  const before = await audio.evaluate((audio) => ({
+    source: audio.getAttribute("src"), time: audio.currentTime, paused: audio.paused
+  }));
+  const id = await selectedId(page);
+  expect(before.paused).toBe(false);
+  await expect(page.locator("#downloadTrackButton")).toBeEnabled();
+  const downloading = page.waitForEvent("download");
+  await page.locator("#downloadTrackButton").click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe(filename);
+  const output = testInfo.outputPath("downloaded-audio.mp3");
+  await download.saveAs(output);
+  const [downloaded, original] = await Promise.all([readFile(output), readFile(originalFile)]);
+  expect(downloaded.equals(original)).toBe(true);
+  expect(await selectedId(page)).toBe(id);
+  expect(await audio.getAttribute("src")).toBe(before.source);
+  expect(await audio.evaluate((audio) => audio.paused)).toBe(false);
+  expect(await audio.evaluate((audio) => audio.currentTime)).toBeGreaterThanOrEqual(before.time);
+}
+
 async function savedResetState(page) {
   return page.evaluate(() => ({
     selectedId: localStorage.getItem("beatmarks-last-track-id"),
@@ -61,6 +83,21 @@ async function customizeResetState(page) {
   await expect(trackRow(page, catalog[0].name)).toHaveCount(0);
   await expect(trackRow(page, "Reset.Custom")).toBeVisible();
   return savedResetState(page);
+}
+
+for (const [saved, expected] of [
+  [null, "3"], ["0", "0"], ["3.5", "3.5"], ["invalid", "3"],
+  ["-1", "3"], ["Infinity", "3"], ["", "3"]
+]) {
+  test(`преролл ${JSON.stringify(saved)} читается как ${expected} без перезаписи настройки`, async ({ page }) => {
+    await page.addInitScript((value) => {
+      if (value === null) localStorage.removeItem("beatmarks-pre-roll-seconds");
+      else localStorage.setItem("beatmarks-pre-roll-seconds", value);
+    }, saved);
+    await loadLibrary(page, { count: 0 });
+    await expect(page.locator("#preRollSeconds")).toHaveValue(expected);
+    expect(await page.evaluate(() => localStorage.getItem("beatmarks-pre-roll-seconds"))).toBe(saved);
+  });
 }
 
 test("начальный набор не запрашивается до явной загрузки из пустой библиотеки", async ({ page }) => {
@@ -353,6 +390,64 @@ test("импорт MP3, переименование, повторный имп�
   await expect(trackRow(page, "Урок 1.2")).toHaveCount(0);
 });
 
+for (const preset of [
+  catalog.find((track) => track.name === loco),
+  catalog.find((track) => !/\.[^/.]+$/.test(track.name))
+]) {
+  test(`скачивание ${preset.name} сохраняет исходный файл и воспроизведение после переименования`, async ({ page }, testInfo) => {
+    await loadLibrary(page, { seed: true });
+    await openTrack(page, preset.name);
+    await pauseAudio(page);
+    await openJson(page);
+    await page.locator("#renameTrackName").fill("Мой урок 1.2");
+    await page.locator("#saveTrackName").click();
+    await expect(page.locator("#trackName")).toHaveText("Мой урок 1.2");
+    await expect(page.locator("#saveTrackName")).toBeEnabled();
+    await page.locator("#closeMenu").click();
+    await page.locator("#audio").evaluate((audio) => { audio.currentTime = 25; });
+    await page.locator("#playPauseButton").click();
+    await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.paused)).toBe(false);
+    await openJson(page);
+    const filename = /\.[^/.]+$/.test(preset.name) ? preset.name : `${preset.name}.mp3`;
+    await expectAudioDownload(page, testInfo, filename, path.join(root, preset.audio));
+  });
+}
+
+test("скачивание доступно для файла в памяти после отказа сохранения", async ({ page }, testInfo) => {
+  await loadLibrary(page, { count: 0 });
+  await page.evaluate(() => {
+    const originalPut = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...args) {
+      const request = originalPut.call(this, value, ...args);
+      if (this.name === "tracks") {
+        IDBObjectStore.prototype.put = originalPut;
+        const tx = this.transaction;
+        request.addEventListener("success", () => tx.abort(), { once: true });
+      }
+      return request;
+    };
+  });
+  const originalFile = path.join(root, "tracks/loco.mp3");
+  const dialogPromise = page.waitForEvent("dialog");
+  const importing = page.locator("#audioFile").setInputFiles({
+    name: "Unsaved.File.mp3", mimeType: "audio/mpeg", buffer: await readFile(originalFile)
+  });
+  const dialog = await dialogPromise;
+  expect(dialog.message()).toContain("Не удалось сохранить MP3");
+  await dialog.accept();
+  await importing;
+  await expect(page.locator("#trackName")).toHaveText("Unsaved.File");
+  await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
+  await expect(page.locator("#trackList > .track-row")).toHaveCount(0);
+  await readyAudio(page);
+  await pauseAudio(page);
+  await page.locator("#audio").evaluate((audio) => { audio.currentTime = 25; });
+  await page.locator("#playPauseButton").click();
+  await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.paused)).toBe(false);
+  await openJson(page);
+  await expectAudioDownload(page, testInfo, "Unsaved.File.mp3", originalFile);
+});
+
 test("метки создаются, редактируются, запускаются с прероллом и удаляются", async ({ page }) => {
   await loadLibrary(page, { seed: true });
   await openTrack(page, loco);
@@ -377,15 +472,15 @@ test("метки создаются, редактируются, запуска�
   await page.locator("#markerLabel").fill("Изменённая метка");
   await page.locator("#markerTime").fill("44.4");
   await page.locator("#addMarker").click();
-  await page.locator("#preRollSeconds").fill("3");
+  await page.locator("#preRollSeconds").fill("2.5");
   await page.locator("#markerList").getByRole("button", { name: "Перейти к метке Изменённая метка", exact: true }).click();
-  await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.currentTime)).toBeGreaterThanOrEqual(41.3);
+  await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.currentTime)).toBeGreaterThanOrEqual(41.8);
   await pauseAudio(page);
   expect(await page.locator("#audio").evaluate((audio) => audio.currentTime)).toBeLessThan(43);
   await loadLibrary(page);
   await openTrack(page, loco);
   await pauseAudio(page);
-  await expect(page.locator("#preRollSeconds")).toHaveValue("3");
+  await expect(page.locator("#preRollSeconds")).toHaveValue("2.5");
   await expect(page.locator("#markerList > .marker")).toHaveCount(10);
   await markerAction(page, "Изменённая метка", "Удалить");
   await expect(page.locator("#markerList > .marker")).toHaveCount(9);
@@ -543,6 +638,7 @@ for (const reset of ["up", "left", "cancel", "tap", "menu"]) {
     if (reset === "menu") {
       await openJson(page);
       await page.locator("#closeMenu").click();
+      expect(await page.locator("#sideMenu").evaluate((menu) => getComputedStyle(menu).pointerEvents)).toBe("none");
     } else if (reset === "tap") {
       const box = await page.locator(".markers-stage-header").boundingBox();
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
