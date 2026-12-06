@@ -28,35 +28,35 @@
     "markers": "./tracks/rotate.json"
   },
   {
-    "name": "Shenseea - ShenYeng Anthem [WideTide].mp3",
+    "name": "ShenYeng Anthem",
     "size": 3339120,
     "lastModified": 1795969570187,
     "audio": "./tracks/shenyeng-anthem.mp3",
     "markers": "./tracks/shenyeng-anthem.json"
   },
   {
-    "name": "Полка, YASMI - Омут (hitmos.fm).mp3",
+    "name": "Омут",
     "size": 6573453,
     "lastModified": 1796561744699,
     "audio": "./tracks/omut.mp3",
     "markers": "./tracks/omut.json"
   },
   {
-    "name": "Hyolyn_-_ChecK_81965506.mp3",
+    "name": "ChecK",
     "size": 6506709,
     "lastModified": 1796561806720,
     "audio": "./tracks/check.mp3",
     "markers": "./tracks/check.json"
   },
   {
-    "name": "Jason_Derulo_LAY_NCT_127_-_Lets_Shut_Up_Dance_65149671.mp3",
+    "name": "Let's Shut Up & Dance",
     "size": 8420228,
     "lastModified": 1796561844045,
     "audio": "./tracks/lets-shut-up-dance.mp3",
     "markers": "./tracks/lets-shut-up-dance.json"
   },
   {
-    "name": "Connor_Price_Killa_-_Violet_74827453.mp3",
+    "name": "Violet",
     "size": 2062672,
     "lastModified": 1796561933324,
     "audio": "./tracks/violet.mp3",
