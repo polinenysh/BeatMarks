@@ -1,4 +1,5 @@
 const path = require("node:path");
+const os = require("node:os");
 const { defineConfig } = require("playwright/test");
 
 const runId = process.env.BEATMARKS_TEST_RUN || `${new Date().toISOString().replaceAll(":", "-")}-${process.pid}`;
@@ -13,18 +14,16 @@ module.exports = defineConfig({
   expect: { timeout: 6000 },
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
-  outputDir: `test-results/${runId}`,
-  reporter: [
-    ["list"],
-    ["html", { outputFolder: `playwright-report/${runId}`, open: "never" }]
-  ],
+  outputDir: path.join(os.tmpdir(), "beatmarks-tests", runId),
+  reporter: "list",
   use: {
     baseURL,
     channel: "chrome",
     headless: true,
     launchOptions: { args: ["--mute-audio"] },
-    trace: "retain-on-failure",
-    screenshot: "only-on-failure"
+    trace: "off",
+    screenshot: "off",
+    video: "off"
   },
   projects: [
     { name: "desktop-chrome", use: { viewport: { width: 1280, height: 900 } } },

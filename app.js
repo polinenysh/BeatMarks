@@ -24,7 +24,8 @@ const trackName = document.getElementById("trackName");
 const trackList = document.getElementById("trackList");
 const tracksCount = document.getElementById("tracksCount");
 const initialTracksStatus = document.getElementById("initialTracksStatus");
-const retryInitialTracks = document.getElementById("retryInitialTracks");
+const emptyInitialTracksButton = document.getElementById("emptyInitialTracksButton");
+const loadInitialTracksButton = document.getElementById("loadInitialTracksButton");
 const currentTimeEl = document.getElementById("currentTime");
 const durationEl = document.getElementById("duration");
 const progressBar = document.getElementById("progressBar");
@@ -38,6 +39,7 @@ const addMarker = document.getElementById("addMarker");
 const clearForm = document.getElementById("clearForm");
 
 const markerList = document.getElementById("markerList");
+const markersArea = document.querySelector(".cover-card");
 const markersCount = document.getElementById("markersCount");
 const exportMarkers = document.getElementById("exportMarkers");
 const importMarkersButton = document.getElementById("importMarkersButton");
@@ -52,6 +54,15 @@ const openMenu = document.getElementById("openMenu");
 const closeMenu = document.getElementById("closeMenu");
 const sideMenu = document.getElementById("sideMenu");
 const menuBackdrop = document.getElementById("menuBackdrop");
+const menuTitle = document.getElementById("menuTitle");
+const librarySettings = document.getElementById("librarySettings");
+const trackSettings = document.getElementById("trackSettings");
+const jsonActions = document.getElementById("jsonActions");
+const renameTrackForm = document.getElementById("renameTrackForm");
+const renameTrackName = document.getElementById("renameTrackName");
+const saveTrackName = document.getElementById("saveTrackName");
+const deleteCurrentTrack = document.getElementById("deleteCurrentTrack");
+const resetTracksButton = document.getElementById("resetTracksButton");
 const prevTrack = document.getElementById("prevTrack");
 const nextTrack = document.getElementById("nextTrack");
 
@@ -63,11 +74,14 @@ let currentTrackId = localStorage.getItem(LAST_TRACK_KEY) || null;
 let currentObjectUrl = null;
 let seekPointerId = null;
 let dismissGesture = null;
+let markersDismissArmed = false;
 let miniSwipeGesture = null;
 let pendingTrackSwitch = null;
 let previousTrackPosition = null;
 let previousTrackTimer = null;
 let playbackStartTime = 0;
+let savedTracks = [];
+let initialTracksBusy = false;
 let dbPromise = openTracksDb();
 
 init();
@@ -78,12 +92,12 @@ async function init() {
   renderMarkers();
   updatePlayerTime();
   updatePlayPauseButton();
-  await initializeInitialTracks();
 }
 
 function showView(view) {
   cancelTrackSwitch(true);
   dismissGesture = null;
+  markersDismissArmed = false;
   const trackIsOpen = view === "track";
   const openingTrack = trackIsOpen && document.body.dataset.view !== "track";
   document.body.classList.remove("is-dismissing-track", "is-opening-track");
@@ -94,8 +108,9 @@ function showView(view) {
   playerDock.hidden = !trackIsOpen;
   backToLibrary.hidden = !trackIsOpen;
   libraryTitle.hidden = trackIsOpen;
+  updateSideMenu();
   closeAllActionMenus();
-  closeJsonMenu();
+  closeSideMenu();
   updatePlayPauseButton();
   window.scrollTo({ top: 0, behavior: "instant" });
   (trackIsOpen ? backToLibrary : libraryTitle).focus({ preventScroll: true });
@@ -106,7 +121,7 @@ function dismissTrackView() {
 
   dismissGesture = null;
   closeAllActionMenus();
-  closeJsonMenu();
+  closeSideMenu();
   document.body.classList.add("is-dismissing-track");
 }
 
@@ -132,7 +147,7 @@ function getTrackTitle(name) {
 }
 
 function setDisplayedTrackName(name, displayName = "") {
-  const title = displayName || getTrackTitle(name);
+  const title = getTrackDisplayName({ name, displayName });
   trackName.textContent = title;
   trackName.title = title;
   miniTrackName.textContent = title;
@@ -140,7 +155,7 @@ function setDisplayedTrackName(name, displayName = "") {
 }
 
 function getTrackDisplayName(track) {
-  return track.displayName || track.name;
+  return track.displayName || getTrackTitle(track.name);
 }
 
 function closeAllActionMenus() {
@@ -272,94 +287,94 @@ async function fetchInitialAsset(url) {
   return response;
 }
 
+async function loadInitialTrack(preset) {
+  if (!preset || typeof preset.name !== "string" || !preset.name.trim() || !Number.isInteger(preset.size) || preset.size <= 0 || !Number.isFinite(preset.lastModified)) {
+    throw new Error("Неверный формат каталога начальных треков.");
+  }
+
+  const [audioResponse, markersResponse] = await Promise.all([
+    fetchInitialAsset(preset.audio),
+    fetchInitialAsset(preset.markers)
+  ]);
+  const [data, markers] = await Promise.all([
+    audioResponse.arrayBuffer(),
+    markersResponse.json()
+  ]);
+  if (data.byteLength !== preset.size || !Array.isArray(markers) || markers.some((marker) => !marker || typeof marker.label !== "string" || !Number.isFinite(marker.time) || marker.time < 0)) {
+    throw new Error("Неверный формат начального трека или меток.");
+  }
+
+  return {
+    track: {
+      id: makeTrackId(preset),
+      name: preset.name,
+      size: preset.size,
+      type: "audio/mpeg",
+      lastModified: preset.lastModified,
+      savedAt: new Date().toISOString(),
+      data
+    },
+    markers
+  };
+}
+
 async function needsInitialTrack(id) {
   const db = await dbPromise;
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([TRACKS_STORE_NAME, INITIAL_TRACKS_STORE_NAME], "readwrite");
-    const initialized = tx.objectStore(INITIAL_TRACKS_STORE_NAME);
-    const check = initialized.get(id);
-    let needed = false;
+    const request = db.transaction(TRACKS_STORE_NAME, "readonly").objectStore(TRACKS_STORE_NAME).getKey(id);
+    request.onsuccess = () => resolve(request.result === undefined);
+    request.onerror = () => reject(request.error);
+  });
+}
 
-    check.onsuccess = () => {
-      if (check.result) return;
-
-      const request = tx.objectStore(TRACKS_STORE_NAME).get(id);
-      request.onsuccess = () => {
-        needed = !request.result;
-        if (!needed) initialized.put({ id });
-      };
-    };
-
-    tx.oncomplete = () => resolve(needed);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+function setInitialTracksBusy(busy) {
+  initialTracksBusy = busy;
+  [emptyInitialTracksButton, loadInitialTracksButton, resetTracksButton].forEach((button) => {
+    button.disabled = busy;
   });
 }
 
 async function initializeInitialTracks() {
-  retryInitialTracks.disabled = true;
-  retryInitialTracks.hidden = true;
-  initialTracksStatus.hidden = false;
-  initialTracksStatus.textContent = "Загружаю начальные треки…";
+  if (initialTracksBusy) return;
+  setInitialTracksBusy(true);
 
   try {
     const db = await dbPromise;
+    initialTracksStatus.hidden = false;
+    initialTracksStatus.textContent = "Загружаю начальные треки…";
     const catalogResponse = await fetchInitialAsset("./initial-tracks.json");
     const catalog = await catalogResponse.json();
     for (const preset of catalog) {
       const id = makeTrackId(preset);
       if (!await needsInitialTrack(id)) continue;
 
-      const [audioResponse, markersResponse] = await Promise.all([
-        fetchInitialAsset(preset.audio),
-        fetchInitialAsset(preset.markers)
-      ]);
-      const [data, markers] = await Promise.all([
-        audioResponse.arrayBuffer(),
-        markersResponse.json()
-      ]);
-      if (data.byteLength !== preset.size || !Array.isArray(markers)) {
-        throw new Error("Неверный формат начального трека или меток.");
-      }
+      const { track, markers } = await loadInitialTrack(preset);
 
       const addedTrack = await new Promise((resolve, reject) => {
         const tx = db.transaction([TRACKS_STORE_NAME, INITIAL_TRACKS_STORE_NAME], "readwrite");
         const tracks = tx.objectStore(TRACKS_STORE_NAME);
         const initialized = tx.objectStore(INITIAL_TRACKS_STORE_NAME);
-        const check = initialized.get(id);
+        const request = tracks.getKey(id);
         let added = null;
 
-        check.onsuccess = () => {
-          if (check.result) return;
-
-          const request = tracks.get(id);
-          request.onsuccess = () => {
-            if (!request.result) {
-              try {
-                const savedMarkers = loadMarkersByTrack();
-                if (!Object.hasOwn(savedMarkers, id)) {
-                  savedMarkers[id] = markers;
-                  localStorage.setItem(MARKERS_STORAGE_KEY, JSON.stringify(savedMarkers));
-                }
-              } catch {
-                tx.abort();
-                return;
+        request.onsuccess = () => {
+          if (request.result === undefined) {
+            try {
+              const savedMarkers = loadMarkersByTrack();
+              if (!Object.hasOwn(savedMarkers, id)) {
+                savedMarkers[id] = markers;
+                localStorage.setItem(MARKERS_STORAGE_KEY, JSON.stringify(savedMarkers));
               }
-
-              added = {
-                id,
-                name: preset.name,
-                size: preset.size,
-                type: "audio/mpeg",
-                lastModified: preset.lastModified,
-                savedAt: new Date().toISOString(),
-                data
-              };
-              tracks.add(added);
+            } catch {
+              tx.abort();
+              return;
             }
-            initialized.put({ id });
-          };
+
+            added = track;
+            tracks.add(added);
+          }
+          initialized.put({ id });
         };
 
         tx.oncomplete = () => resolve(added);
@@ -377,12 +392,99 @@ async function initializeInitialTracks() {
     initialTracksStatus.hidden = true;
   } catch (error) {
     console.error("Ошибка загрузки начальных треков:", error);
+    initialTracksStatus.hidden = false;
     initialTracksStatus.textContent = "Не удалось загрузить начальные треки. Проверь подключение и повтори загрузку.";
-    retryInitialTracks.hidden = false;
   } finally {
-    retryInitialTracks.disabled = false;
     await renderSavedTracks();
     renderMarkers();
+    setInitialTracksBusy(false);
+  }
+}
+
+async function resetTracksToDefaults() {
+  if (initialTracksBusy || !confirm("Сбросить треки до начального набора? Добавленные вручную треки, переименования и изменения меток будут удалены.")) return;
+
+  setInitialTracksBusy(true);
+  resetTracksButton.textContent = "Восстанавливаю…";
+  try {
+    const response = await fetchInitialAsset("./initial-tracks.json");
+    const catalog = await response.json();
+    if (!Array.isArray(catalog) || catalog.length === 0) {
+      throw new Error("Начальный набор треков пуст или недоступен.");
+    }
+
+    const prepared = [];
+    for (const preset of catalog) prepared.push(await loadInitialTrack(preset));
+    const defaultMarkers = Object.fromEntries(prepared.map(({ track, markers }) => [track.id, markers]));
+    if (Object.keys(defaultMarkers).length !== prepared.length) {
+      throw new Error("В начальном наборе повторяются треки.");
+    }
+
+    const firstTrack = prepared[0].track;
+    const serializedMarkers = JSON.stringify(defaultMarkers);
+    const db = await dbPromise;
+    const replacementStorage = [[MARKERS_STORAGE_KEY, serializedMarkers], [LAST_TRACK_KEY, firstTrack.id]];
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction([TRACKS_STORE_NAME, INITIAL_TRACKS_STORE_NAME], "readwrite");
+      let previousStorage = [];
+      let failure = null;
+      tx.oncomplete = resolve;
+      tx.onabort = () => {
+        try {
+          const unchanged = previousStorage.filter(([key, , written]) => localStorage.getItem(key) === written);
+          for (const [key] of unchanged) localStorage.removeItem(key);
+          for (const [key, value] of unchanged) {
+            if (value !== null) localStorage.setItem(key, value);
+          }
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        reject(failure || tx.error || new Error("Сброс треков отменён."));
+      };
+
+      try {
+        const tracks = tx.objectStore(TRACKS_STORE_NAME);
+        const initialized = tx.objectStore(INITIAL_TRACKS_STORE_NAME);
+        tracks.clear();
+        initialized.clear();
+        let lastRequest;
+        for (const { track } of prepared) {
+          tracks.put(track);
+          lastRequest = initialized.put({ id: track.id });
+        }
+        lastRequest.onsuccess = () => {
+          try {
+            previousStorage = replacementStorage.map(([key, value]) => [key, localStorage.getItem(key), value]);
+            for (const [key, value] of replacementStorage) localStorage.setItem(key, value);
+          } catch (error) {
+            failure = error;
+            tx.abort();
+          }
+        };
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    });
+
+    audio.pause();
+    clearTimeout(previousTrackTimer);
+    previousTrackPosition = null;
+    markersByTrack = defaultMarkers;
+    savedTracks = prepared.map(({ track }) => track);
+    markerForm.open = false;
+    markerLabel.value = "";
+    markerTime.value = "";
+    setAudioFromTrack(firstTrack, false, 0);
+    initialTracksStatus.hidden = true;
+    showView("library");
+  } catch (error) {
+    console.error("Ошибка сброса треков:", error);
+    alert("Не удалось восстановить начальные треки. Попробуй ещё раз.");
+  } finally {
+    setInitialTracksBusy(false);
+    resetTracksButton.textContent = "Сбросить треки";
   }
 }
 
@@ -457,9 +559,11 @@ async function deleteTrackFromDb(trackId) {
   });
 }
 
-async function renameSavedTrack(track) {
+async function renameSavedTrack(track, enteredName) {
   cancelTrackSwitch(true);
-  const enteredName = prompt("Название трека в приложении", getTrackDisplayName(track));
+  if (enteredName === undefined) {
+    enteredName = prompt("Название трека в приложении", getTrackDisplayName(track));
+  }
   if (enteredName === null) return;
 
   const displayName = enteredName.trim();
@@ -488,8 +592,12 @@ async function renameSavedTrack(track) {
       tx.onabort = () => reject(tx.error);
     });
 
-    if (renamedTrack && track.id === currentTrackId) {
-      setDisplayedTrackName(renamedTrack.name, renamedTrack.displayName);
+    if (renamedTrack) {
+      updateCachedTrack(renamedTrack);
+      if (track.id === currentTrackId) {
+        setDisplayedTrackName(renamedTrack.name, renamedTrack.displayName);
+        renameTrackName.value = getTrackDisplayName(renamedTrack);
+      }
     }
     await renderSavedTracks();
   } catch {
@@ -497,14 +605,25 @@ async function renameSavedTrack(track) {
   }
 }
 
-async function renderSavedTracks() {
+function updateCachedTrack(track) {
+  const index = savedTracks.findIndex((saved) => saved.id === track.id);
+  if (index >= 0) {
+    savedTracks[index] = track;
+  } else {
+    savedTracks.push(track);
+  }
+}
+
+async function renderSavedTracks(refresh = true) {
   if (!trackList || !tracksCount) return;
 
   try {
-    const tracks = await getAllTracksFromDb();
-    tracks.sort((a, b) => String(b.savedAt || "").localeCompare(String(a.savedAt || "")));
+    if (refresh) savedTracks = await getAllTracksFromDb();
+    savedTracks.sort((a, b) => String(b.savedAt || "").localeCompare(String(a.savedAt || "")));
+    const tracks = savedTracks;
 
     tracksCount.textContent = `${tracks.length} шт.`;
+    emptyInitialTracksButton.hidden = tracks.length !== 0;
     trackList.innerHTML = "";
 
     if (tracks.length === 0) {
@@ -555,10 +674,7 @@ async function renderSavedTracks() {
         {
           label: "Удалить",
           className: "danger",
-          onClick: async () => {
-            const ok = confirm(`Удалить трек “${displayName}” и его метки из браузера?`);
-            if (ok) await deleteSavedTrack(track.id);
-          }
+          onClick: () => confirmTrackDeletion(track)
         }
       ]);
 
@@ -574,9 +690,17 @@ async function renderSavedTracks() {
   }
 }
 
+async function confirmTrackDeletion(track) {
+  if (confirm(`Удалить трек “${getTrackDisplayName(track)}” и его метки из браузера?`)) {
+    await deleteSavedTrack(track.id);
+  }
+}
+
 async function deleteSavedTrack(trackId) {
   cancelTrackSwitch(trackId !== currentTrackId);
   await deleteTrackFromDb(trackId);
+  savedTracks = savedTracks.filter((track) => track.id !== trackId);
+  if (pendingTrackSwitch?.track?.id === trackId) cancelTrackSwitch(true);
 
   if (previousTrackPosition?.id === trackId) {
     clearTimeout(previousTrackTimer);
@@ -627,6 +751,8 @@ function getResumePosition(trackId) {
 
 function setAudioFromTrack(track, shouldPlay = true, startTime = getResumePosition(track.id)) {
   cancelTrackSwitch();
+  markersDismissArmed = false;
+  dismissGesture = null;
   if (currentObjectUrl) {
     URL.revokeObjectURL(currentObjectUrl);
   }
@@ -645,6 +771,7 @@ function setAudioFromTrack(track, shouldPlay = true, startTime = getResumePositi
     });
   }
 
+  updateCachedTrack(track);
   setDisplayedTrackName(track.name, track.displayName);
 
   if (!markersByTrack[currentTrackId]) {
@@ -653,7 +780,7 @@ function setAudioFromTrack(track, shouldPlay = true, startTime = getResumePositi
 
   saveMarkersByTrack();
   renderMarkers();
-  renderSavedTracks();
+  renderSavedTracks(false);
   updatePlayPauseButton();
 }
 
@@ -925,14 +1052,30 @@ function importMarkersFromJson(file) {
   reader.readAsText(file);
 }
 
-function openJsonMenu() {
+function updateSideMenu() {
+  const trackIsOpen = document.body.dataset.view === "track";
+  menuTitle.textContent = trackIsOpen ? "Меню трека" : "Библиотека";
+  openMenu.setAttribute("aria-label", trackIsOpen ? "Открыть меню трека" : "Открыть меню библиотеки");
+  librarySettings.hidden = trackIsOpen;
+  trackSettings.hidden = !trackIsOpen;
+  jsonActions.hidden = !trackIsOpen;
+  const track = savedTracks.find((saved) => saved.id === currentTrackId);
+  renameTrackName.value = track ? getTrackDisplayName(track) : "";
+  renameTrackName.disabled = !track;
+  saveTrackName.disabled = !track;
+  deleteCurrentTrack.disabled = !track;
+}
+
+function openSideMenu() {
   cancelTrackSwitch(true);
   dismissGesture = null;
+  markersDismissArmed = false;
+  updateSideMenu();
   sideMenu.classList.add("open");
   menuBackdrop.classList.add("open");
 }
 
-function closeJsonMenu() {
+function closeSideMenu() {
   sideMenu.classList.remove("open");
   menuBackdrop.classList.remove("open");
 }
@@ -977,7 +1120,7 @@ function completeTrackSwitch() {
   }, TRACK_RETURN_WINDOW_MS);
 }
 
-async function switchTrack(direction) {
+function switchTrack(direction) {
   if (pendingTrackSwitch) return;
 
   const transition = { fromId: currentTrackId };
@@ -985,10 +1128,7 @@ async function switchTrack(direction) {
   setTrackSwitchBusy(true);
 
   try {
-    const tracks = await getAllTracksFromDb();
-    if (pendingTrackSwitch !== transition || currentTrackId !== transition.fromId) return;
-
-    tracks.sort((a, b) => String(b.savedAt || "").localeCompare(String(a.savedAt || "")));
+    const tracks = savedTracks;
     if (tracks.length === 0) {
       cancelTrackSwitch();
       alert("Сначала добавь трек.");
@@ -1014,7 +1154,6 @@ async function switchTrack(direction) {
       completeTrackSwitch();
     }
   } catch (error) {
-    if (pendingTrackSwitch !== transition) return;
     cancelTrackSwitch(true);
     console.error("Ошибка переключения трека:", error);
     alert("Не удалось переключить трек. Попробуй ещё раз.");
@@ -1093,7 +1232,7 @@ miniTrackContent.addEventListener("animationend", (event) => {
 
   if (event.animationName === "switch-track-out" && miniTrackContent.dataset.switchPhase === "out") {
     const track = pendingTrackSwitch.track;
-    miniTrackName.textContent = track.displayName || getTrackTitle(track.name);
+    miniTrackName.textContent = getTrackDisplayName(track);
     miniTrackContent.dataset.switchPhase = "in";
   } else if (event.animationName === "switch-track-in" && miniTrackContent.dataset.switchPhase === "in") {
     completeTrackSwitch();
@@ -1182,15 +1321,36 @@ forward5.addEventListener("click", () => {
 
 prevTrack.addEventListener("click", () => switchTrack(-1));
 nextTrack.addEventListener("click", () => switchTrack(1));
-openMenu.addEventListener("click", openJsonMenu);
-closeMenu.addEventListener("click", closeJsonMenu);
-menuBackdrop.addEventListener("click", closeJsonMenu);
+openMenu.addEventListener("click", openSideMenu);
+closeMenu.addEventListener("click", closeSideMenu);
+menuBackdrop.addEventListener("click", closeSideMenu);
+
+renameTrackForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const track = savedTracks.find((saved) => saved.id === currentTrackId);
+  if (!track) return;
+
+  saveTrackName.disabled = true;
+  try {
+    await renameSavedTrack(track, renameTrackName.value);
+  } finally {
+    saveTrackName.disabled = false;
+  }
+});
+
+deleteCurrentTrack.addEventListener("click", async () => {
+  const track = savedTracks.find((saved) => saved.id === currentTrackId);
+  if (track) await confirmTrackDeletion(track);
+});
+
+resetTracksButton.addEventListener("click", resetTracksToDefaults);
 
 preRollSeconds.addEventListener("input", () => {
   savePreRollValue(preRollSeconds.value);
 });
 
-retryInitialTracks.addEventListener("click", initializeInitialTracks);
+emptyInitialTracksButton.addEventListener("click", initializeInitialTracks);
+loadInitialTracksButton.addEventListener("click", initializeInitialTracks);
 
 exportMarkers.addEventListener("click", exportMarkersToJson);
 
@@ -1213,10 +1373,15 @@ importMarkersInput.addEventListener("change", () => {
 
 document.addEventListener("touchstart", (event) => {
   dismissGesture = null;
-  if (document.body.dataset.view !== "track" || document.body.classList.contains("is-opening-track") || sideMenu.classList.contains("open") || event.touches.length !== 1) return;
+  if (document.body.dataset.view !== "track" || document.body.classList.contains("is-opening-track") || sideMenu.classList.contains("open") || event.touches.length !== 1) {
+    markersDismissArmed = false;
+    return;
+  }
 
+  const inMarkers = markersArea.contains(event.target);
+  if (!inMarkers) markersDismissArmed = false;
   const touch = event.touches[0];
-  dismissGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+  dismissGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, inMarkers };
 }, { passive: true });
 
 document.addEventListener("touchend", (event) => {
@@ -1225,17 +1390,28 @@ document.addEventListener("touchend", (event) => {
   if (!gesture) return;
 
   const touch = Array.from(event.changedTouches).find((item) => item.identifier === gesture.id);
-  if (!touch) return;
+  if (!touch) {
+    markersDismissArmed = false;
+    return;
+  }
 
   const distanceX = Math.abs(touch.clientX - gesture.x);
   const distanceY = touch.clientY - gesture.y;
   if (distanceY >= 72 && distanceY > distanceX * 1.5) {
+    if (gesture.inMarkers && !markersDismissArmed) {
+      markersDismissArmed = true;
+      return;
+    }
+    markersDismissArmed = false;
     dismissTrackView();
+  } else {
+    markersDismissArmed = false;
   }
 }, { passive: true });
 
 document.addEventListener("touchcancel", () => {
   dismissGesture = null;
+  markersDismissArmed = false;
 }, { passive: true });
 
 document.addEventListener("click", closeAllActionMenus);
@@ -1243,7 +1419,7 @@ document.addEventListener("click", closeAllActionMenus);
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeAllActionMenus();
-    closeJsonMenu();
+    closeSideMenu();
   }
 });
 

@@ -16,15 +16,15 @@
   <header class="topbar">
     <button id="backToLibrary" class="icon-button" type="button" aria-label="Все треки" hidden><span class="icon icon-chevron-down" aria-hidden="true"></span></button>
     <h1 id="libraryTitle" class="app-title" tabindex="-1">Треки</h1>
-    <button id="openMenu" class="icon-button" type="button" aria-label="Открыть меню JSON"><span class="icon icon-menu" aria-hidden="true"></span></button>
+    <button id="openMenu" class="icon-button" type="button" aria-label="Открыть меню библиотеки"><span class="icon icon-menu" aria-hidden="true"></span></button>
   </header>
 
   <main id="libraryView" class="app library-view">
     <span id="tracksCount" class="markers-count">0 шт.</span>
     <p id="initialTracksStatus" class="status-message" role="status" hidden></p>
-    <button id="retryInitialTracks" type="button" class="ghost" hidden>Повторить загрузку</button>
     <div class="track-list">
       <div id="trackList"></div>
+      <button id="emptyInitialTracksButton" class="ghost initial-tracks-action" type="button" hidden>Загрузить начальные треки</button>
       <button id="addTrackButton" class="track-row add-track" type="button">
         <span class="track-art" aria-hidden="true">+</span>
         <span class="marker-label">Добавить трек</span>
@@ -111,20 +111,37 @@
   </section>
 
   <div id="menuBackdrop" class="menu-backdrop"></div>
-  <aside id="sideMenu" class="side-menu" aria-label="Меню JSON">
+  <aside id="sideMenu" class="side-menu" aria-labelledby="menuTitle">
     <div class="menu-head">
-      <h2>JSON</h2>
+      <h2 id="menuTitle">Библиотека</h2>
       <button id="closeMenu" class="icon-button" type="button" aria-label="Закрыть меню"><span class="icon icon-close" aria-hidden="true"></span></button>
     </div>
 
-    <div class="buttons">
-      <button id="exportMarkers" type="button" class="ghost">Экспорт JSON</button>
-      <button id="importMarkersButton" type="button" class="ghost">Импорт JSON</button>
-      <button id="jsonFormatButton" type="button" class="ghost" aria-expanded="false" aria-controls="jsonFormatHelp">Формат JSON</button>
-    </div>
-    <input id="importMarkersInput" class="hidden-file" type="file" accept="application/json,.json" />
-    <div id="jsonFormatHelp" hidden>
-      <pre class="json-example" tabindex="0" aria-label="Пример JSON для выбранного трека"><code>[
+    <section id="librarySettings" class="menu-settings">
+      <button id="loadInitialTracksButton" type="button" class="ghost">Загрузить начальные треки</button>
+      <button id="resetTracksButton" type="button" class="danger">Сбросить треки</button>
+    </section>
+
+    <section id="trackSettings" class="menu-settings" hidden>
+      <form id="renameTrackForm">
+        <div>
+          <label for="renameTrackName">Название трека</label>
+          <input id="renameTrackName" type="text" />
+        </div>
+        <button id="saveTrackName" type="submit" class="primary">Сохранить</button>
+      </form>
+      <button id="deleteCurrentTrack" type="button" class="danger">Удалить трек</button>
+    </section>
+
+    <section id="jsonActions" hidden>
+      <div class="buttons">
+        <button id="exportMarkers" type="button" class="ghost">Экспорт JSON</button>
+        <button id="importMarkersButton" type="button" class="ghost">Импорт JSON</button>
+        <button id="jsonFormatButton" type="button" class="ghost" aria-expanded="false" aria-controls="jsonFormatHelp">Формат JSON</button>
+      </div>
+      <input id="importMarkersInput" class="hidden-file" type="file" accept="application/json,.json" />
+      <div id="jsonFormatHelp" hidden>
+        <pre class="json-example" tabindex="0" aria-label="Пример JSON для выбранного трека"><code>[
   {
     "label": "Вступление",
     "time": 0
@@ -134,7 +151,8 @@
     "time": 72.5
   }
 ]</code></pre>
-    </div>
+      </div>
+    </section>
   </aside>
   <script src="./app.js"></script>
 </body>

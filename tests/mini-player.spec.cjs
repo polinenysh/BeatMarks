@@ -1,16 +1,16 @@
 const {
-  test, expect, catalog, loadLibrary, trackRow, openTrack, readyAudio,
+  test, expect, catalog, loadLibrary, trackTitle, trackRow, openTrack, readyAudio,
   pauseAudio, showLibrary, selectedId, swipe
 } = require("./helpers.cjs");
 
-const loco = "Loco.mp3";
+const loco = "Loco";
 
 async function trackOrder(page) {
   return page.locator("#trackList > .track-row .marker-label").allTextContents();
 }
 
 async function preparePlayer(page, time = 37.25) {
-  await loadLibrary(page);
+  await loadLibrary(page, { seed: true });
   await openTrack(page, loco);
   await pauseAudio(page);
   await page.locator("#audio").evaluate((audio, position) => { audio.currentTime = position; }, time);
@@ -61,7 +61,7 @@ async function touchGesture(page, dx, dy, cancel = false) {
 }
 
 test("открытие трека использует анимацию, а фон приложения чёрный", async ({ page }) => {
-  await loadLibrary(page);
+  await loadLibrary(page, { seed: true });
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(0, 0, 0)");
   await page.addStyleTag({ content: ".is-opening-track .track-view { animation-play-state: paused !important; }" });
   await trackRow(page, loco).click();
@@ -78,13 +78,13 @@ test("открытие трека использует анимацию, а фо
 });
 
 test("кнопки мини-плеера переключают треки в обоих направлениях по кругу", async ({ page }) => {
-  await loadLibrary(page);
+  await loadLibrary(page, { seed: true });
   const names = await trackOrder(page);
   await openTrack(page, names[names.length - 1]);
   await pauseAudio(page);
   await showLibrary(page);
   await switchMini(page, 1, names[0]);
-  await expect(page.locator("#miniTrackName")).toHaveText(names[0].replace(/\.[^/.]+$/, ""));
+  await expect(page.locator("#miniTrackName")).toHaveText(names[0]);
   expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(false);
   await switchMini(page, -1, names[names.length - 1]);
   await expect(page.locator("#libraryView")).toBeVisible();
@@ -117,7 +117,7 @@ test("новый источник и воспроизведение появля
   expect(await page.locator("#audio").getAttribute("src")).toBe(source);
   await finishPhase(page, "out");
   await expect(page.locator("#miniTrackContent")).toHaveAttribute("data-switch-phase", "in");
-  await expect(page.locator("#miniTrackName")).toHaveText(previous.next.replace(/\.[^/.]+$/, ""));
+  await expect(page.locator("#miniTrackName")).toHaveText(previous.next);
   expect(await selectedId(page)).toBe(previous.id);
   expect(await page.locator("#audio").getAttribute("src")).toBe(source);
   expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(true);
@@ -215,39 +215,51 @@ test("открытие текущей строки отменяет перехо
   await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.paused)).toBe(false);
 });
 
-test("запоздавший ответ IndexedDB не отменяет открытие текущего трека", async ({ page }) => {
+test("полный плеер переключает источник синхронно без чтения БД и сохраняет возврат", async ({ page }) => {
   const previous = await preparePlayer(page);
-  const source = await page.locator("#audio").getAttribute("src");
+  await page.locator("#openCurrentTrack").click();
+  await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
   await page.evaluate(() => {
+    const audio = document.getElementById("audio");
     const original = IDBObjectStore.prototype.getAll;
+    window.trackReads = 0;
     IDBObjectStore.prototype.getAll = function (...args) {
-      const request = original.apply(this, args);
-      IDBObjectStore.prototype.getAll = original;
-      request.addEventListener("success", (event) => {
-        event.stopImmediatePropagation();
-        window.releaseTrackRead = () => request.onsuccess(event);
-      }, { once: true });
-      return request;
+      window.trackReads += 1;
+      return original.apply(this, args);
     };
+    const source = audio.getAttribute("src");
+    document.getElementById("nextTrack").addEventListener("click", () => {
+      window.fullPlayerSwitch = {
+        previousSource: source,
+        source: audio.getAttribute("src"),
+        selectedId: localStorage.getItem("beatmarks-last-track-id"),
+        phase: document.getElementById("miniTrackContent").dataset.switchPhase,
+        reads: window.trackReads
+      };
+    }, { once: true });
   });
-  await page.locator("#miniNextTrack").click();
-  await expect.poll(() => page.evaluate(() => typeof window.releaseTrackRead)).toBe("function");
-  await trackRow(page, loco).click();
-  await page.evaluate(async () => {
-    window.releaseTrackRead();
-    await new Promise(requestAnimationFrame);
-  });
+  await page.locator("#nextTrack").click();
+  const result = await page.evaluate(() => window.fullPlayerSwitch);
+  expect(result.source).not.toBe(result.previousSource);
+  expect(result.selectedId).not.toBe(previous.id);
+  expect(result.phase).toBeUndefined();
+  expect(result.reads).toBe(0);
+  await expect(page.locator("#trackName")).toHaveText(previous.next);
+  await readyAudio(page);
+  await pauseAudio(page);
+  await page.locator("#prevTrack").click();
   expect(await selectedId(page)).toBe(previous.id);
-  expect(await page.locator("#audio").getAttribute("src")).toBe(source);
-  await expect(page.locator("#trackView")).toBeVisible();
-  await expect(page.locator("#miniPlayer")).toHaveAttribute("aria-busy", "false");
+  await readyAudio(page);
+  await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.currentTime)).toBeGreaterThanOrEqual(37.2);
+  expect(await page.locator("#audio").evaluate((audio) => audio.currentTime)).toBeLessThan(39);
+  expect(await page.evaluate(() => window.trackReads)).toBe(0);
 });
 
 test("единственный трек не перезапускается кнопками переключения", async ({ page }) => {
-  await loadLibrary(page);
+  await loadLibrary(page, { seed: true });
   await readyAudio(page);
   const currentName = await page.locator("#trackList > .track-row.is-current .marker-label").textContent();
-  for (const preset of catalog.filter((track) => track.name !== currentName)) {
+  for (const preset of catalog.filter((track) => trackTitle(track.name) !== currentName)) {
     const row = trackRow(page, preset.name);
     await row.getByRole("button", { name: "Действия с треком" }).click();
     page.once("dialog", (dialog) => dialog.accept());

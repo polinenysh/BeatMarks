@@ -13,15 +13,25 @@ const test = base.extend({
   }
 });
 
-async function loadLibrary(page, count = catalog.length) {
+async function loadLibrary(page, { count = catalog.length, seed = false } = {}) {
   await page.goto("/");
   await expect(page.locator("#libraryView")).toBeVisible();
+  if (seed && count > 0) {
+    await expect(page.locator("#trackList > .track-row")).toHaveCount(0);
+    await page.locator("#emptyInitialTracksButton").click();
+  }
   await expect(page.locator("#trackList > .track-row")).toHaveCount(count);
   await expect(page.locator("#initialTracksStatus")).toBeHidden();
+  if (count === 0) await expect(page.locator("#emptyInitialTracksButton")).toBeVisible();
+  else await expect(page.locator("#emptyInitialTracksButton")).toBeHidden();
+}
+
+function trackTitle(name) {
+  return name.replace(/\.mp3$/i, "");
 }
 
 function trackRow(page, name) {
-  return page.locator("#trackList").getByRole("button", { name: `Открыть трек ${name}`, exact: true });
+  return page.locator("#trackList").getByRole("button", { name: `Открыть трек ${trackTitle(name)}`, exact: true });
 }
 
 async function openTrack(page, name) {
@@ -79,13 +89,13 @@ async function seekPercent(page, percent) {
   await page.mouse.click(box.x + box.width * percent / 100, box.y + box.height / 2);
 }
 
-async function swipe(page, selector, direction) {
+async function swipe(page, selector, direction, { cancel = false } = {}) {
   const box = await page.locator(selector).boundingBox();
-  const horizontal = direction !== "down";
+  const horizontal = direction === "left" || direction === "right";
   const startX = box.x + box.width * (direction === "left" ? 0.8 : direction === "right" ? 0.2 : 0.5);
   const startY = box.y + box.height / 2;
   const distanceX = horizontal ? box.width * (direction === "left" ? -0.6 : 0.6) : 0;
-  const distanceY = horizontal ? 0 : 100;
+  const distanceY = horizontal ? 0 : direction === "up" ? -100 : 100;
   const session = await page.context().newCDPSession(page);
   await session.send("Input.dispatchTouchEvent", {
     type: "touchStart",
@@ -97,11 +107,11 @@ async function swipe(page, selector, direction) {
       touchPoints: [{ x: startX + distanceX * step / 6, y: startY + distanceY * step / 6, id: 1 }]
     });
   }
-  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await session.send("Input.dispatchTouchEvent", { type: cancel ? "touchCancel" : "touchEnd", touchPoints: [] });
   await session.detach();
 }
 
 module.exports = {
-  test, expect, root, catalog, loadLibrary, trackRow, openTrack, readyAudio,
+  test, expect, root, catalog, loadLibrary, trackTitle, trackRow, openTrack, readyAudio,
   pauseAudio, showLibrary, openJson, importJson, markerStorage, selectedId, seekPercent, swipe
 };

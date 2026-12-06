@@ -7,7 +7,7 @@
   --accent: #e7ff00;
   --accent-dark: #c8dd00;
   --danger: #ef4444;
-  --border: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.18);
   --shadow: rgba(0, 0, 0, 0.28);
   --player-height: 258px;
   --mini-player-height: 104px;
@@ -390,6 +390,7 @@ button:active { transform: scale(0.96); }
 }
 
 .track-list { margin: 12px 0 28px; }
+.initial-tracks-action { width: 100%; margin: 12px 0; }
 
 .track-row {
   position: relative;
@@ -398,7 +399,7 @@ button:active { transform: scale(0.96); }
   align-items: center;
   gap: 14px;
   padding: 14px 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.22);
   cursor: pointer;
 }
 
@@ -484,8 +485,9 @@ button:active { transform: scale(0.96); }
 
 .marker-form > summary {
   cursor: pointer;
-  font-size: 20px;
-  font-weight: 700;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .marker-form[open] > summary { margin-bottom: 12px; }
@@ -717,6 +719,17 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 
 .menu-head h2 { margin: 0; }
+
+.menu-settings { display: grid; gap: 16px; }
+#renameTrackForm { display: grid; gap: 12px; }
+
+#jsonActions {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+#jsonActions > .buttons { margin-top: 0; }
 
 @media (max-width: 520px) {
   :root { --player-height: 248px; }
