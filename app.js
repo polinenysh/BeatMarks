@@ -48,6 +48,7 @@ if (preRollSeconds) preRollSeconds.value = String(preRollValue);
 let markersByTrack = loadMarkersByTrack();
 let currentTrackId = localStorage.getItem(LAST_TRACK_KEY) || null;
 let currentObjectUrl = null;
+let seekPointerId = null;
 let dbPromise = openTracksDb();
 
 init();
@@ -759,6 +760,27 @@ function removeMarker(index) {
   renderMarkers();
 }
 
+function seekToPercent(percent) {
+  if (!audio.src || !Number.isFinite(audio.duration) || audio.duration <= 0) {
+    return;
+  }
+
+  audio.currentTime = Math.max(0, Math.min(audio.duration, audio.duration * percent / 100));
+  updatePlayerTime();
+}
+
+function seekToPointer(event) {
+  if (event.pointerId !== seekPointerId) return;
+
+  event.preventDefault();
+  const rect = progressBar.getBoundingClientRect();
+  seekToPercent((event.clientX - rect.left) / rect.width * 100);
+}
+
+function finishSeeking(event) {
+  if (event.pointerId === seekPointerId) seekPointerId = null;
+}
+
 function updatePlayerTime() {
   currentTimeEl.textContent = formatTime(audio.currentTime);
   durationEl.textContent = formatTime(audio.duration);
@@ -924,13 +946,25 @@ playPauseButton.addEventListener("click", () => {
 });
 
 progressBar.addEventListener("input", () => {
-  if (!audio.src || !Number.isFinite(audio.duration) || audio.duration <= 0) {
-    return;
-  }
-
-  audio.currentTime = Math.max(0, Math.min(audio.duration, audio.duration * progressBar.valueAsNumber / 100));
-  updatePlayerTime();
+  seekToPercent(progressBar.valueAsNumber);
 });
+
+progressBar.addEventListener("pointerdown", (event) => {
+  if (progressBar.disabled || !event.isPrimary || event.button !== 0 || seekPointerId !== null) return;
+
+  seekPointerId = event.pointerId;
+  progressBar.focus({ preventScroll: true });
+  progressBar.setPointerCapture(event.pointerId);
+  seekToPointer(event);
+});
+
+progressBar.addEventListener("pointermove", seekToPointer);
+progressBar.addEventListener("pointerup", (event) => {
+  seekToPointer(event);
+  finishSeeking(event);
+});
+progressBar.addEventListener("pointercancel", finishSeeking);
+progressBar.addEventListener("lostpointercapture", finishSeeking);
 
 useCurrentTime.addEventListener("click", () => {
   markerTime.value = Number(audio.currentTime || 0).toFixed(1);
