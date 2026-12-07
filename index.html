@@ -16,7 +16,7 @@
   <header class="topbar">
     <button id="backToLibrary" class="icon-button" type="button" aria-label="Все треки" hidden><span class="icon icon-chevron-down" aria-hidden="true"></span></button>
     <h1 id="libraryTitle" class="app-title" tabindex="-1">Треки</h1>
-    <button id="openMenu" class="icon-button" type="button" aria-label="Открыть меню библиотеки"><span class="icon icon-menu" aria-hidden="true"></span></button>
+    <button id="openMenu" class="icon-button" type="button" aria-label="Открыть меню библиотеки" aria-controls="sideMenu" aria-haspopup="dialog" aria-expanded="false"><span class="icon icon-menu" aria-hidden="true"></span></button>
   </header>
 
   <main id="libraryView" class="app library-view">
@@ -111,7 +111,7 @@
   </section>
 
   <div id="menuBackdrop" class="menu-backdrop"></div>
-  <aside id="sideMenu" class="side-menu" aria-labelledby="menuTitle">
+  <aside id="sideMenu" class="side-menu" role="dialog" aria-modal="true" aria-labelledby="menuTitle" tabindex="-1" inert>
     <div class="menu-head">
       <h2 id="menuTitle">Библиотека</h2>
       <button id="closeMenu" class="icon-button" type="button" aria-label="Закрыть меню"><span class="icon icon-close" aria-hidden="true"></span></button>

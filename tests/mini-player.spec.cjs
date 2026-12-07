@@ -1,6 +1,6 @@
 const {
   test, expect, catalog, loadLibrary, trackTitle, trackRow, openTrack, readyAudio,
-  pauseAudio, showLibrary, selectedId, swipe
+  pauseAudio, showLibrary, selectedId, observeTrackReads, swipe
 } = require("./helpers.cjs");
 
 const loco = "Loco";
@@ -224,14 +224,9 @@ test("полный плеер переключает источник синхр
   const previous = await preparePlayer(page);
   await page.locator("#openCurrentTrack").click();
   await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
+  await observeTrackReads(page);
   await page.evaluate(() => {
     const audio = document.getElementById("audio");
-    const original = IDBObjectStore.prototype.getAll;
-    window.trackReads = 0;
-    IDBObjectStore.prototype.getAll = function (...args) {
-      window.trackReads += 1;
-      return original.apply(this, args);
-    };
     const source = audio.getAttribute("src");
     document.getElementById("nextTrack").addEventListener("click", () => {
       window.fullPlayerSwitch = {
@@ -283,6 +278,43 @@ test("единственный трек не перезапускается кн
     expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(true);
   }
 });
+
+for (const [errorName, changeSource] of [
+  ["AbortError", false], ["NotAllowedError", true], ["NotAllowedError", false]
+]) {
+  test(`ошибка play ${errorName} ${changeSource ? "прежнего" : "текущего"} источника ${errorName === "NotAllowedError" && !changeSource ? "показывает предупреждение" : "игнорируется"}`, async ({ page }) => {
+    await loadLibrary(page, { seed: true });
+    await readyAudio(page);
+    await pauseAudio(page);
+    const dialogs = [];
+    page.on("dialog", async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.accept();
+    });
+    await page.evaluate((errorName) => {
+      const originalPlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        HTMLMediaElement.prototype.play = originalPlay;
+        return new Promise((resolve, reject) => {
+          window.rejectPendingPlay = () => reject(new DOMException("Тестовый отказ play", errorName));
+        });
+      };
+    }, errorName);
+    await page.locator("#miniPlayPauseButton").click();
+    await expect.poll(() => page.evaluate(() => typeof window.rejectPendingPlay)).toBe("function");
+    if (changeSource) await openTrack(page, loco);
+    const source = await page.locator("#audio").getAttribute("src");
+    await page.evaluate(() => window.rejectPendingPlay());
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    if (errorName === "NotAllowedError" && !changeSource) {
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toContain("Не удалось запустить трек");
+    } else {
+      expect(dialogs).toEqual([]);
+    }
+    expect(await page.locator("#audio").getAttribute("src")).toBe(source);
+  });
+}
 
 test("уменьшенная анимация сохраняет открытие, переключение и возврат", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });

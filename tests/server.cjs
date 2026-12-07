@@ -14,7 +14,13 @@ const mimeTypes = {
 };
 
 http.createServer(async (request, response) => {
-  const pathname = decodeURIComponent(new URL(request.url, "http://127.0.0.1").pathname);
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(request.url, "http://127.0.0.1").pathname);
+  } catch {
+    response.writeHead(400).end();
+    return;
+  }
   const file = path.resolve(root, pathname === "/" ? "index.html" : `.${pathname}`);
   const contentType = mimeTypes[path.extname(file)];
   if (!file.startsWith(`${root}${path.sep}`) || !contentType) {

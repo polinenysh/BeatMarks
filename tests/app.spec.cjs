@@ -2,7 +2,7 @@ const path = require("node:path");
 const { copyFile, readFile } = require("node:fs/promises");
 const {
   test, expect, root, catalog, loadLibrary, trackTitle, trackRow, openTrack, readyAudio,
-  pauseAudio, showLibrary, openJson, importJson, markerStorage, selectedId, seekPercent, swipe
+  pauseAudio, showLibrary, openSideMenu, importJson, markerStorage, selectedId, observeTrackReads, seekPercent, swipe
 } = require("./helpers.cjs");
 
 const loco = "Loco.mp3";
@@ -41,6 +41,36 @@ async function expectAudioDownload(page, testInfo, filename, originalFile) {
   expect(await audio.evaluate((audio) => audio.currentTime)).toBeGreaterThanOrEqual(before.time);
 }
 
+async function deferAudioRead(page, fileName) {
+  await page.evaluate((fileName) => {
+    const original = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function (...args) {
+      const reading = original.apply(this, args);
+      if (this.name !== fileName) return reading;
+      File.prototype.arrayBuffer = original;
+      return reading.then((data) => new Promise((resolve) => {
+        window.releaseAudioRead = () => resolve(data);
+      }));
+    };
+  }, fileName);
+}
+
+async function storedTrackMetadata(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const opening = indexedDB.open("beatmarks-audio-db");
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const request = db.transaction("tracks").objectStore("tracks").getAll();
+      request.onerror = () => { db.close(); reject(request.error); };
+      request.onsuccess = () => {
+        db.close();
+        resolve(request.result.map(({ id, name, displayName }) => ({ id, name, displayName })));
+      };
+    };
+  }));
+}
+
 async function savedResetState(page) {
   return page.evaluate(() => ({
     selectedId: localStorage.getItem("beatmarks-last-track-id"),
@@ -59,7 +89,7 @@ async function customizeResetState(page) {
   await page.locator("#markerTime").fill("44.4");
   await page.locator("#addMarker").click();
   await page.locator("#preRollSeconds").fill("3.5");
-  await openJson(page);
+  await openSideMenu(page);
   await page.locator("#renameTrackName").fill("Настроенный трек 1.2");
   await page.locator("#saveTrackName").click();
   await expect(page.locator("#trackName")).toHaveText("Настроенный трек 1.2");
@@ -75,8 +105,6 @@ async function customizeResetState(page) {
   await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
   await readyAudio(page);
   await pauseAudio(page);
-  await page.locator("#markerLabel").fill("Незавершённая метка");
-  await page.locator("#markerTime").fill("18");
   await showLibrary(page);
   page.once("dialog", (dialog) => dialog.accept());
   await trackAction(page, catalog[0].name, "Удалить");
@@ -100,6 +128,11 @@ for (const [saved, expected] of [
   });
 }
 
+test("неверный URL получает 400 и не останавливает тестовый сервер", async ({ request }) => {
+  expect((await request.get("/%E0%A4%A")).status()).toBe(400);
+  expect((await request.get("/")).status()).toBe(200);
+});
+
 test("начальный набор не запрашивается до явной загрузки из пустой библиотеки", async ({ page }) => {
   const requests = [];
   page.on("request", (request) => {
@@ -108,27 +141,48 @@ test("начальный набор не запрашивается до явн�
   });
   await loadLibrary(page, { count: 0 });
   await expect(page.locator("#miniPlayer")).toBeHidden();
-  await openJson(page);
+  await openSideMenu(page);
   await expect(page.locator("#loadInitialTracksButton")).toBeVisible();
   await expect(page.locator("#resetTracksButton")).toBeVisible();
   await page.locator("#closeMenu").click();
   expect(requests).toEqual([]);
   await loadLibrary(page, { count: 0 });
   expect(requests).toEqual([]);
+  await observeTrackReads(page);
   await page.locator("#emptyInitialTracksButton").click();
   await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length);
   await expect(page.locator("#initialTracksStatus")).toBeHidden();
   await expect(page.locator("#emptyInitialTracksButton")).toBeHidden();
   expect(requests.filter((name) => name.endsWith("/initial-tracks.json"))).toHaveLength(1);
   expect(requests.filter((name) => /\.mp3$/i.test(name))).toHaveLength(catalog.length);
-  await openJson(page);
+  expect(await page.evaluate(() => window.trackReads)).toBeLessThanOrEqual(1);
+  await openSideMenu(page);
   await expect(page.locator("#loadInitialTracksButton")).toBeVisible();
+});
+
+test("боковое меню удерживает фокус и возвращает его после Escape", async ({ page }) => {
+  await loadLibrary(page, { seed: true });
+  await expect(page.locator("#sideMenu")).toHaveJSProperty("inert", true);
+  await page.locator("#openMenu").focus();
+  await page.locator("#openMenu").press("Enter");
+  await expect(page.locator("#closeMenu")).toBeFocused();
+  await expect(page.locator("#libraryView")).toHaveJSProperty("inert", true);
+  await page.locator("#closeMenu").press("Shift+Tab");
+  await expect(page.locator("#resetTracksButton")).toBeFocused();
+  await page.locator("#resetTracksButton").press("Tab");
+  await expect(page.locator("#closeMenu")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#openMenu")).toBeFocused();
+  await expect(page.locator("#sideMenu")).toHaveJSProperty("inert", true);
+  await expect(page.locator("#libraryView")).toHaveJSProperty("inert", false);
+  await page.keyboard.press("Tab");
+  expect(await page.locator("#sideMenu").evaluate((menu) => menu.contains(document.activeElement))).toBe(false);
 });
 
 test("контекстное меню переименовывает и удаляет открытый трек", async ({ page }) => {
   await loadLibrary(page, { seed: true });
   await expect(page.locator("#openMenu")).toHaveAttribute("aria-label", "Открыть меню библиотеки");
-  await openJson(page);
+  await openSideMenu(page);
   await expect(page.locator("#menuTitle")).toHaveText("Библиотека");
   await expect(page.locator("#librarySettings")).toBeVisible();
   await expect(page.locator("#resetTracksButton")).toBeVisible();
@@ -141,7 +195,7 @@ test("контекстное меню переименовывает и удал
   const id = await selectedId(page);
   expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Loco");
   await expect(page.locator("#openMenu")).toHaveAttribute("aria-label", "Открыть меню трека");
-  await openJson(page);
+  await openSideMenu(page);
   await expect(page.locator("#menuTitle")).toHaveText("Меню трека");
   await expect(page.locator("#librarySettings")).toBeHidden();
   await expect(page.locator("#trackSettings")).toBeVisible();
@@ -174,7 +228,7 @@ test("контекстное меню переименовывает и удал
   expect(await page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Урок 1.2");
   expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(true);
   await openTrack(page, "Урок 1.2");
-  await openJson(page);
+  await openSideMenu(page);
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#deleteCurrentTrack").click();
   await expect(page.locator("#libraryView")).toBeVisible();
@@ -190,10 +244,10 @@ test("ручная загрузка дополняет библиотеку и �
   const before = await customizeResetState(page);
   const source = await page.locator("#audio").getAttribute("src");
   const missing = catalog[0];
-  const missingId = `${missing.name}__${missing.size}__${missing.lastModified}`;
+  const missingId = missing.id;
   const restoredMarkers = JSON.parse(await readFile(path.join(root, missing.markers), "utf8"));
   await expect(page.locator("#emptyInitialTracksButton")).toBeHidden();
-  await openJson(page);
+  await openSideMenu(page);
   await page.locator("#loadInitialTracksButton").click();
   await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length + 1);
   await expect(page.locator("#initialTracksStatus")).toBeHidden();
@@ -214,12 +268,12 @@ test("ручная загрузка дополняет библиотеку и �
 test("сброс восстанавливает весь начальный набор и сохраняет преролл", async ({ page }) => {
   await customizeResetState(page);
   const first = catalog[0];
-  const firstId = `${first.name}__${first.size}__${first.lastModified}`;
+  const firstId = first.id;
   const expectedMarkers = Object.fromEntries(await Promise.all(catalog.map(async (preset) => [
-    `${preset.name}__${preset.size}__${preset.lastModified}`,
+    preset.id,
     JSON.parse(await readFile(path.join(root, preset.markers), "utf8"))
   ])));
-  await openJson(page);
+  await openSideMenu(page);
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#resetTracksButton").click();
   await expect.poll(() => selectedId(page)).toBe(firstId);
@@ -251,7 +305,7 @@ for (const failure of ["cancel", "network", "abort"]) {
       return route.continue();
     });
     const last = catalog[catalog.length - 1];
-    const lastId = `${last.name}__${last.size}__${last.lastModified}`;
+    const lastId = last.id;
     if (failure === "network") {
       await page.route(`**/${last.audio.replace(/^\.\//, "")}`, (route) => route.abort());
     } else if (failure === "abort") {
@@ -259,7 +313,7 @@ for (const failure of ["cancel", "network", "abort"]) {
         const originalPut = IDBObjectStore.prototype.put;
         IDBObjectStore.prototype.put = function (value, ...args) {
           const request = originalPut.call(this, value, ...args);
-          if (this.name === "initialTracks" && value.id === lastId) {
+          if (this.name === "tracks" && value.id === lastId) {
             IDBObjectStore.prototype.put = originalPut;
             const tx = this.transaction;
             queueMicrotask(() => request.addEventListener("success", () => {
@@ -275,7 +329,7 @@ for (const failure of ["cancel", "network", "abort"]) {
       }, lastId);
     }
 
-    await openJson(page);
+    await openSideMenu(page);
     const confirmation = page.waitForEvent("dialog", { predicate: (dialog) => dialog.type() === "confirm" });
     const alert = failure === "cancel" ? null : page.waitForEvent("dialog", { predicate: (dialog) => dialog.type() === "alert" });
     const resetting = page.locator("#resetTracksButton").click();
@@ -292,7 +346,7 @@ for (const failure of ["cancel", "network", "abort"]) {
     if (failure === "abort") {
       const written = await page.evaluate(() => window.resetAbortStorage);
       const first = catalog[0];
-      expect(written.selectedId).toBe(`${first.name}__${first.size}__${first.lastModified}`);
+      expect(written.selectedId).toBe(first.id);
       expect(written.markers).not.toEqual(before.markers);
     }
     await loadLibrary(page);
@@ -344,6 +398,7 @@ test("повтор ручной загрузки продолжает части
 
 test("импорт MP3, переименование, повторный импорт и удаление", async ({ page }, testInfo) => {
   await loadLibrary(page, { seed: true });
+  await observeTrackReads(page);
   const previousTitle = await page.evaluate(() => navigator.mediaSession.metadata?.title);
   await page.locator("#audioFile").evaluate((input) => {
     input.addEventListener("change", () => {
@@ -373,7 +428,7 @@ test("импорт MP3, переименование, повторный имп�
   await trackAction(page, "Practice.Mix.mp3", "Переименовать");
   await expect(trackRow(page, "Урок 1.2")).toBeVisible();
   await expect(page.locator("#miniTrackName")).toHaveText("Урок 1.2");
-  await loadLibrary(page, { count: catalog.length + 1 });
+  await expect(page.locator("#audioFile")).toHaveValue("");
   await expect(trackRow(page, "Урок 1.2")).toBeVisible();
   await page.locator("#audioFile").setInputFiles(file);
   await expect(page.locator("#trackView")).toBeVisible();
@@ -386,19 +441,71 @@ test("импорт MP3, переименование, повторный имп�
   await trackAction(page, "Урок 1.2", "Удалить");
   await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length);
   await expect(page.locator("#miniPlayer")).toBeHidden();
+  expect(await page.evaluate(() => window.trackReads)).toBe(0);
   await loadLibrary(page);
   await expect(trackRow(page, "Урок 1.2")).toHaveCount(0);
 });
 
-for (const preset of [
-  catalog.find((track) => track.name === loco),
-  catalog.find((track) => !/\.[^/.]+$/.test(track.name))
-]) {
-  test(`скачивание ${preset.name} сохраняет исходный файл и воспроизведение после переименования`, async ({ page }, testInfo) => {
+for (const sameTrack of [false, true]) {
+  test(`запоздавший импорт не отменяет выбор ${sameTrack ? "текущего" : "другого"} трека`, async ({ page }) => {
     await loadLibrary(page, { seed: true });
-    await openTrack(page, preset.name);
+    await deferAudioRead(page, "Delayed.mp3");
+    await page.locator("#audioFile").setInputFiles({
+      name: "Delayed.mp3", mimeType: "audio/mpeg", buffer: await readFile(path.join(root, "tracks/loco.mp3"))
+    });
+    await expect.poll(() => page.evaluate(() => typeof window.releaseAudioRead)).toBe("function");
+    await expect(page.locator("#audioFile")).toHaveValue("");
+    const chosen = sameTrack ? catalog[0] : catalog.find((track) => track.name === loco);
+    await openTrack(page, chosen.name);
     await pauseAudio(page);
-    await openJson(page);
+    const source = await page.locator("#audio").getAttribute("src");
+    await page.evaluate(() => window.releaseAudioRead());
+    await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length + 1);
+    expect(await selectedId(page)).toBe(chosen.id);
+    expect(await page.locator("#audio").getAttribute("src")).toBe(source);
+    await expect(page.locator("#trackName")).toHaveText(trackTitle(chosen.name));
+    await showLibrary(page);
+    await expect(trackRow(page, "Delayed.mp3")).toBeVisible();
+    await loadLibrary(page, { count: catalog.length + 1 });
+    expect(await selectedId(page)).toBe(chosen.id);
+  });
+}
+
+test("сброс отменяет запись ещё читающегося импортируемого файла", async ({ page }) => {
+  await loadLibrary(page, { seed: true });
+  await deferAudioRead(page, "Cancelled.mp3");
+  await page.locator("#audioFile").setInputFiles({
+    name: "Cancelled.mp3", mimeType: "audio/mpeg", buffer: await readFile(path.join(root, "tracks/loco.mp3"))
+  });
+  await expect.poll(() => page.evaluate(() => typeof window.releaseAudioRead)).toBe("function");
+  await openSideMenu(page);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator("#resetTracksButton").click();
+  await expect(page.locator("#resetTracksButton")).toBeEnabled();
+  await expect(page.locator("#miniTrackName")).toHaveText(trackTitle(catalog[0].name));
+  await page.evaluate(() => window.releaseAudioRead());
+  const saved = await storedTrackMetadata(page);
+  expect(saved).toHaveLength(catalog.length);
+  expect(saved.some((track) => track.name === "Cancelled.mp3")).toBe(false);
+  await expect(trackRow(page, "Cancelled.mp3")).toHaveCount(0);
+});
+
+for (const fileName of [loco, "WithoutExtension"]) {
+  test(`скачивание ${fileName} сохраняет исходный файл и воспроизведение после переименования`, async ({ page }, testInfo) => {
+    if (fileName === loco) {
+      await loadLibrary(page, { seed: true });
+      await openTrack(page, loco);
+    } else {
+      await loadLibrary(page, { count: 0 });
+      await page.locator("#audioFile").setInputFiles({
+        name: fileName, mimeType: "audio/mpeg", buffer: await readFile(path.join(root, "tracks/loco.mp3"))
+      });
+      await expect(page.locator("#trackName")).toHaveText(fileName);
+      await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
+      await readyAudio(page);
+    }
+    await pauseAudio(page);
+    await openSideMenu(page);
     await page.locator("#renameTrackName").fill("Мой урок 1.2");
     await page.locator("#saveTrackName").click();
     await expect(page.locator("#trackName")).toHaveText("Мой урок 1.2");
@@ -407,9 +514,8 @@ for (const preset of [
     await page.locator("#audio").evaluate((audio) => { audio.currentTime = 25; });
     await page.locator("#playPauseButton").click();
     await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.paused)).toBe(false);
-    await openJson(page);
-    const filename = /\.[^/.]+$/.test(preset.name) ? preset.name : `${preset.name}.mp3`;
-    await expectAudioDownload(page, testInfo, filename, path.join(root, preset.audio));
+    await openSideMenu(page);
+    await expectAudioDownload(page, testInfo, fileName === loco ? loco : `${fileName}.mp3`, path.join(root, "tracks/loco.mp3"));
   });
 }
 
@@ -444,7 +550,7 @@ test("скачивание доступно для файла в памяти п
   await page.locator("#audio").evaluate((audio) => { audio.currentTime = 25; });
   await page.locator("#playPauseButton").click();
   await expect.poll(() => page.locator("#audio").evaluate((audio) => audio.paused)).toBe(false);
-  await openJson(page);
+  await openSideMenu(page);
   await expectAudioDownload(page, testInfo, "Unsaved.File.mp3", originalFile);
 });
 
@@ -466,7 +572,11 @@ test("метки создаются, редактируются, запуска�
   await page.locator("#addMarker").click();
   await expect(page.locator("#markerList > .marker")).toHaveCount(10);
   await page.locator("#markerForm > summary").click();
+  const beforeEdit = await markerStorage(page);
   await markerAction(page, "Новая метка", "Изменить");
+  expect(await markerStorage(page)).toEqual(beforeEdit);
+  await expect(page.locator("#markerList > .marker")).toHaveCount(10);
+  await expect(page.locator("#addMarker")).toHaveText("Сохранить метку");
   await expect(page.locator("#markerForm")).toHaveAttribute("open", "");
   await expect(page.locator("#markerTime")).toHaveValue("31.5");
   await page.locator("#markerLabel").fill("Изменённая метка");
@@ -487,6 +597,40 @@ test("метки создаются, редактируются, запуска�
   const id = await selectedId(page);
   expect((await markerStorage(page))[id].some((marker) => marker.label === "Изменённая метка")).toBe(false);
 });
+
+for (const action of ["clear", "source", "library"]) {
+  test(`отмена редактирования через ${action} сохраняет исходную метку`, async ({ page }) => {
+    await loadLibrary(page, { seed: true });
+    await openTrack(page, loco);
+    await pauseAudio(page);
+    const saved = await markerStorage(page);
+    await markerAction(page, "1 часть", "Изменить");
+    await page.locator("#markerLabel").fill("Несохранённое изменение");
+    await page.locator("#markerTime").fill("44.4");
+    if (action === "clear") {
+      await page.locator("#clearForm").click();
+      await expect(page.locator("#markerForm")).toHaveAttribute("open", "");
+    } else if (action === "source") {
+      const id = await selectedId(page);
+      await page.locator("#nextTrack").click();
+      await expect.poll(() => selectedId(page)).not.toBe(id);
+      await expect(page.locator("#markerForm")).not.toHaveAttribute("open");
+    } else {
+      await showLibrary(page);
+    }
+    await expect(page.locator("#markerLabel")).toHaveValue("");
+    await expect(page.locator("#markerTime")).toHaveValue("");
+    await expect(page.locator("#addMarker")).toHaveText("Добавить метку");
+    expect(await markerStorage(page)).toEqual(saved);
+    if (action === "clear") {
+      await page.locator("#markerLabel").fill("Новая после отмены");
+      await page.locator("#markerTime").fill("5");
+      await page.locator("#addMarker").click();
+      await expect(page.locator("#markerList > .marker")).toHaveCount(10);
+      expect((await markerStorage(page))[catalog.find((track) => track.name === loco).id]).toEqual(expect.arrayContaining(saved[catalog.find((track) => track.name === loco).id]));
+    }
+  });
+}
 
 test("отрицательное время метки отклоняется без записи", async ({ page }) => {
   await loadLibrary(page, { seed: true });
@@ -511,7 +655,7 @@ test("массив JSON заменяет метки выбранного тре�
   await pauseAudio(page);
   const id = await selectedId(page);
   const saved = await markerStorage(page);
-  await openJson(page);
+  await openSideMenu(page);
   await page.locator("#jsonFormatButton").click();
   await expect(page.locator("#jsonFormatHelp")).toBeVisible();
   const example = JSON.parse(await page.locator("#jsonFormatHelp code").textContent());
@@ -535,13 +679,18 @@ test("массив JSON заменяет метки выбранного тре�
   expect(await markerStorage(page)).toEqual(saved);
 });
 
-for (const value of ["{", JSON.stringify({ version: 2 })]) {
-  test(`неверный JSON ${value} сохраняет текущие метки`, async ({ page }) => {
+for (const value of [
+  "{", { version: 2 }, [null], [{ label: 7, time: 1 }],
+  [{ label: "Строка вместо числа", time: "1" }], [{ label: "Отрицательное время", time: -1 }],
+  [{ label: "Некорректный ID", time: 1, id: 7 }],
+  { markersByTrack: "invalid" }, { markersByTrack: [] }, { markersByTrack: { other: [null] } }
+]) {
+  test(`неверный JSON ${JSON.stringify(value)} сохраняет текущие метки`, async ({ page }) => {
     await loadLibrary(page, { seed: true });
     await openTrack(page, loco);
     await pauseAudio(page);
     const saved = await markerStorage(page);
-    await openJson(page);
+    await openSideMenu(page);
     const dialogPromise = page.waitForEvent("dialog");
     const importing = importJson(page, value);
     const dialog = await dialogPromise;
@@ -549,8 +698,70 @@ for (const value of ["{", JSON.stringify({ version: 2 })]) {
     await dialog.accept();
     await importing;
     expect(await markerStorage(page)).toEqual(saved);
+    await expect(page.locator("#markerList > .marker")).toHaveCount(saved[catalog.find((track) => track.name === loco).id].length);
+    await loadLibrary(page);
+    expect(await markerStorage(page)).toEqual(saved);
   });
 }
+
+test("JSON-массив применяется к треку выбранному до начала чтения", async ({ page }) => {
+  await loadLibrary(page, { seed: true });
+  await openTrack(page, loco);
+  await pauseAudio(page);
+  const targetId = catalog.find((track) => track.name === loco).id;
+  const before = await markerStorage(page);
+  await page.evaluate(() => {
+    const original = FileReader.prototype.readAsText;
+    FileReader.prototype.readAsText = function (file, ...args) {
+      FileReader.prototype.readAsText = original;
+      window.releaseMarkerRead = () => original.call(this, file, ...args);
+    };
+  });
+  await openSideMenu(page);
+  const imported = [{ label: "Только для прежнего трека", time: 12.5 }];
+  await importJson(page, imported);
+  await expect.poll(() => page.evaluate(() => typeof window.releaseMarkerRead)).toBe("function");
+  await page.locator("#closeMenu").click();
+  await showLibrary(page);
+  await openTrack(page, catalog[0].name);
+  await pauseAudio(page);
+  await page.evaluate(() => window.releaseMarkerRead());
+  await expect.poll(async () => (await markerStorage(page))[targetId]).toEqual(imported);
+  expect((await markerStorage(page))[catalog[0].id]).toEqual(before[catalog[0].id]);
+  expect(await selectedId(page)).toBe(catalog[0].id);
+  await expect(page.locator("#trackName")).toHaveText(trackTitle(catalog[0].name));
+});
+
+test("две вкладки сохраняют независимые изменения меток и чтение не перезаписывает данные", async ({ page }) => {
+  await loadLibrary(page, { seed: true });
+  await openTrack(page, loco);
+  await pauseAudio(page);
+  const second = await page.context().newPage();
+  await loadLibrary(second);
+  await openTrack(second, catalog[0].name);
+  await pauseAudio(second);
+  const targetId = catalog.find((track) => track.name === loco).id;
+  await page.locator("#markerForm > summary").click();
+  await page.locator("#markerLabel").fill("Из первой вкладки");
+  await page.locator("#markerTime").fill("15");
+  await page.locator("#addMarker").click();
+  await expect.poll(async () => (await markerStorage(page))[targetId].some((marker) => marker.label === "Из первой вкладки")).toBe(true);
+  await showLibrary(second);
+  await openTrack(second, catalog[2].name);
+  await pauseAudio(second);
+  expect((await markerStorage(second))[targetId].some((marker) => marker.label === "Из первой вкладки")).toBe(true);
+  await second.locator("#markerForm > summary").click();
+  await second.locator("#markerLabel").fill("Из второй вкладки");
+  await second.locator("#markerTime").fill("18");
+  await second.locator("#addMarker").click();
+  await expect.poll(async () => (await markerStorage(second))[catalog[2].id].some((marker) => marker.label === "Из второй вкладки")).toBe(true);
+  const saved = await markerStorage(page);
+  expect(saved[targetId].some((marker) => marker.label === "Из первой вкладки")).toBe(true);
+  expect(saved[catalog[2].id].some((marker) => marker.label === "Из второй вкладки")).toBe(true);
+  await expect(page.locator("#markerList > .marker")).toHaveCount(saved[targetId].length);
+  await loadLibrary(page);
+  expect(await markerStorage(page)).toEqual(saved);
+});
 
 test("мини-плеер и детали сохраняют playback, перемотка работает по всей полосе", async ({ page }) => {
   await loadLibrary(page, { seed: true });
@@ -636,7 +847,7 @@ for (const reset of ["up", "left", "cancel", "tap", "menu"]) {
     await expect(page.locator("#trackView")).toBeVisible();
 
     if (reset === "menu") {
-      await openJson(page);
+      await openSideMenu(page);
       await page.locator("#closeMenu").click();
       expect(await page.locator("#sideMenu").evaluate((menu) => getComputedStyle(menu).pointerEvents)).toBe("none");
     } else if (reset === "tap") {
@@ -679,6 +890,57 @@ test("смена источника и повторное открытие сб�
   await expect(page.locator("#libraryView")).toBeVisible();
 });
 
+for (const [duplicate, canonicalSelected] of [[false, false], [true, false], [true, true]]) {
+  test(`ручная миграция старого ID ${duplicate ? "объединяет дубликаты" : "сохраняет запись"} при выборе ${canonicalSelected ? "канонической" : "старой"} записи`, async ({ page }) => {
+    const preset = catalog.find((track) => track.legacyIds?.length);
+    const legacyId = preset.legacyIds[0];
+    const legacyMarkers = [{ label: "Общая", time: 12 }, { label: "Из старой записи", time: 24 }];
+    const canonicalMarkers = [{ label: "Общая", time: 12 }, { label: "Из новой записи", time: 36 }];
+    await page.route("**/app.js", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
+    await page.goto("/");
+    await page.evaluate(async ({ preset, duplicate, canonicalSelected, legacyMarkers, canonicalMarkers }) => {
+      const data = await (await fetch(preset.audio)).arrayBuffer();
+      const legacyId = preset.legacyIds[0];
+      await new Promise((resolve, reject) => {
+        const opening = indexedDB.open("beatmarks-audio-db", 2);
+        opening.onupgradeneeded = () => opening.result.createObjectStore("tracks", { keyPath: "id" });
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const tx = db.transaction("tracks", "readwrite");
+          const store = tx.objectStore("tracks");
+          store.put({ id: legacyId, name: preset.name, displayName: "Мой старый трек", size: preset.size, lastModified: preset.lastModified, savedAt: "2026-01-01", data });
+          if (duplicate) store.put({ id: preset.id, name: canonicalSelected ? preset.name : preset.displayName, displayName: canonicalSelected ? preset.displayName : "Каноническое название", size: preset.size, lastModified: preset.lastModified, savedAt: "2026-01-02", data });
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+      });
+      localStorage.setItem("beatmarks-last-track-id", canonicalSelected ? preset.id : legacyId);
+      localStorage.setItem("beatmarks-markers-v2", JSON.stringify({
+        [legacyId]: legacyMarkers, ...(duplicate ? { [preset.id]: canonicalMarkers } : {})
+      }));
+    }, { preset, duplicate, canonicalSelected, legacyMarkers, canonicalMarkers });
+    await page.unroute("**/app.js");
+    await loadLibrary(page, { count: duplicate ? 2 : 1 });
+    expect(await selectedId(page)).toBe(canonicalSelected ? preset.id : legacyId);
+    await openSideMenu(page);
+    await page.locator("#loadInitialTracksButton").click();
+    await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length);
+    await expect(page.locator("#initialTracksStatus")).toBeHidden();
+    expect(await selectedId(page)).toBe(preset.id);
+    await expect(page.locator("#miniTrackName")).toHaveText("Мой старый трек");
+    const saved = await markerStorage(page);
+    expect(saved[legacyId]).toBeUndefined();
+    expect(saved[preset.id].map(({ label, time }) => ({ label, time })).sort((a, b) => a.time - b.time)).toEqual(duplicate ? [...legacyMarkers, canonicalMarkers[1]] : legacyMarkers);
+    const records = await storedTrackMetadata(page);
+    expect(records.some((track) => track.id === legacyId)).toBe(false);
+    expect(records.find((track) => track.id === preset.id)).toEqual({ id: preset.id, name: preset.name, displayName: "Мой старый трек" });
+    await loadLibrary(page);
+    expect(await selectedId(page)).toBe(preset.id);
+    expect(await markerStorage(page)).toEqual(saved);
+  });
+}
+
 test("версия 1 с Blob и сохранёнными метками мигрирует без потери данных", async ({ page }) => {
   await page.route("**/app.js", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
   await page.goto("/");
@@ -703,7 +965,7 @@ test("версия 1 с Blob и сохранёнными метками мигр
   await loadLibrary(page, { count: 1 });
   await expect(page.locator("#miniTrackName")).toHaveText("Legacy");
   const source = await page.locator("#audio").getAttribute("src");
-  await openJson(page);
+  await openSideMenu(page);
   await page.locator("#loadInitialTracksButton").click();
   await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length + 1);
   await expect(page.locator("#initialTracksStatus")).toBeHidden();

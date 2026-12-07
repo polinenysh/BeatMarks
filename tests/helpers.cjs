@@ -7,8 +7,11 @@ const catalog = JSON.parse(readFileSync(path.join(root, "initial-tracks.json"), 
 const test = base.extend({
   page: async ({ page }, use) => {
     const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
+    const observePage = (observedPage) => observedPage.on("pageerror", (error) => errors.push(error.message));
+    observePage(page);
+    page.context().on("page", observePage);
     await use(page);
+    page.context().off("page", observePage);
     expect(errors, "Необработанные ошибки приложения").toEqual([]);
   }
 });
@@ -22,12 +25,14 @@ async function loadLibrary(page, { count = catalog.length, seed = false } = {}) 
   }
   await expect(page.locator("#trackList > .track-row")).toHaveCount(count);
   await expect(page.locator("#initialTracksStatus")).toBeHidden();
+  await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
   if (count === 0) await expect(page.locator("#emptyInitialTracksButton")).toBeVisible();
   else await expect(page.locator("#emptyInitialTracksButton")).toBeHidden();
 }
 
 function trackTitle(name) {
-  return name.replace(/\.mp3$/i, "");
+  const preset = catalog.find((track) => track.name === name);
+  return preset?.displayName || name.replace(/\.mp3$/i, "");
 }
 
 function trackRow(page, name) {
@@ -59,7 +64,7 @@ async function showLibrary(page) {
   await expect(page.locator("#trackView")).toBeHidden();
 }
 
-async function openJson(page) {
+async function openSideMenu(page) {
   await page.locator("#openMenu").click();
   await expect(page.locator("#sideMenu")).toHaveClass(/open/);
 }
@@ -80,6 +85,17 @@ async function markerStorage(page) {
 
 async function selectedId(page) {
   return page.evaluate(() => localStorage.getItem("beatmarks-last-track-id"));
+}
+
+async function observeTrackReads(page) {
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.getAll;
+    window.trackReads = 0;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      if (this.name === "tracks") window.trackReads += 1;
+      return original.apply(this, args);
+    };
+  });
 }
 
 async function seekPercent(page, percent) {
@@ -113,5 +129,5 @@ async function swipe(page, selector, direction, { cancel = false } = {}) {
 
 module.exports = {
   test, expect, root, catalog, loadLibrary, trackTitle, trackRow, openTrack, readyAudio,
-  pauseAudio, showLibrary, openJson, importJson, markerStorage, selectedId, seekPercent, swipe
+  pauseAudio, showLibrary, openSideMenu, importJson, markerStorage, selectedId, observeTrackReads, seekPercent, swipe
 };
