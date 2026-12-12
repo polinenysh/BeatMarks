@@ -19,9 +19,11 @@ const test = base.extend({
 async function loadLibrary(page, { count = catalog.length, seed = false } = {}) {
   await page.goto("/");
   await expect(page.locator("#libraryView")).toBeVisible();
+  await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
   if (seed && count > 0) {
     await expect(page.locator("#trackList > .track-row")).toHaveCount(0);
     await page.locator("#emptyInitialTracksButton").click();
+    await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
   }
   await expect(page.locator("#trackList > .track-row")).toHaveCount(count);
   await expect(page.locator("#initialTracksStatus")).toBeHidden();
