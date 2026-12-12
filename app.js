@@ -27,6 +27,7 @@ const tracksCount = document.getElementById("tracksCount");
 const initialTracksStatus = document.getElementById("initialTracksStatus");
 const emptyInitialTracksButton = document.getElementById("emptyInitialTracksButton");
 const loadInitialTracksButton = document.getElementById("loadInitialTracksButton");
+const updateInitialTracksButton = document.getElementById("updateInitialTracksButton");
 const currentTimeEl = document.getElementById("currentTime");
 const durationEl = document.getElementById("duration");
 const progressBar = document.getElementById("progressBar");
@@ -96,20 +97,11 @@ let dbPromise = openTracksDb();
 init();
 
 async function init() {
-  setInitialTracksBusy(true);
-  try {
-    savedTracks = await getAllTracksFromDb();
-    await syncInitialTracksOnOpen();
-  } catch (error) {
-    showInitialSyncError(error);
-  } finally {
-    await restoreLastTrack();
-    await renderSavedTracks(false);
-    renderMarkers();
-    updatePlayerTime();
-    updatePlayPauseButton();
-    setInitialTracksBusy(false);
-  }
+  await restoreLastTrack();
+  await renderSavedTracks();
+  renderMarkers();
+  updatePlayerTime();
+  updatePlayPauseButton();
 }
 
 function showView(view) {
@@ -378,7 +370,7 @@ async function fetchInitialAsset(url) {
 function loadInitialSyncState() {
   try {
     const state = JSON.parse(localStorage.getItem(INITIAL_TRACKS_SYNC_KEY));
-    return state && typeof state.enabled === "boolean" && state.tracks && typeof state.tracks === "object" && !Array.isArray(state.tracks) ? state : null;
+    return state && state.tracks && typeof state.tracks === "object" && !Array.isArray(state.tracks) ? { tracks: state.tracks } : null;
   } catch {
     return null;
   }
@@ -391,10 +383,6 @@ function initialTrackVersion(track) {
     name: track.name,
     initialDisplayName: track.initialDisplayName
   };
-}
-
-function isInitialTrackDeleted(state, preset) {
-  return [preset.id, ...(preset.legacyIds || [])].some((id) => state?.tracks[id]?.deleted);
 }
 
 async function hashInitialContent(data) {
@@ -432,37 +420,46 @@ async function loadInitialTrack(preset) {
   };
 }
 
-async function syncInitialTracksOnOpen() {
-  let state = loadInitialSyncState();
-  if (state?.enabled === false || (!state && savedTracks.length === 0)) return;
+async function updateInitialTracks() {
+  if (initialTracksBusy) return;
+  setInitialTracksBusy(true);
+  updateInitialTracksButton.textContent = "Обновляю…";
   initialTracksStatus.hidden = false;
-  initialTracksStatus.textContent = "Проверяю обновления начальных треков…";
-  const response = await fetchInitialAsset("./initial-tracks.json");
-  const catalog = await response.json();
-  await navigator.locks.request(MARKERS_STORAGE_KEY, () => {
-    state = loadInitialSyncState();
-    if (!state) {
-      state = {
-        enabled: catalog.some((preset) => savedTracks.some((track) => track.id === preset.id || preset.legacyIds?.includes(track.id))),
-        tracks: {}
-      };
-      localStorage.setItem(INITIAL_TRACKS_SYNC_KEY, JSON.stringify(state));
+  initialTracksStatus.textContent = "Проверяю обновления встроенных треков…";
+  try {
+    const response = await fetchInitialAsset("./initial-tracks.json");
+    const catalog = await response.json();
+    if (!Array.isArray(catalog) || catalog.some((preset) => !preset || typeof preset.id !== "string" || !preset.id)
+      || new Set(catalog.map((preset) => preset.id)).size !== catalog.length) {
+      throw new Error("Неверный формат каталога начальных треков.");
     }
-  });
-  if (!state.enabled) {
+    for (const preset of catalog) {
+      await migrateInitialTrack(preset);
+      await applyInitialTrackUpdate(await loadInitialTrack(preset));
+    }
+    const catalogIds = new Set(catalog.flatMap((preset) => [preset.id, ...(preset.legacyIds || [])]));
+    const initialIds = new Set([
+      ...Object.keys(loadInitialSyncState()?.tracks || {}),
+      ...savedTracks.filter((track) => track.initialAudioHash).map((track) => track.id)
+    ]);
+    for (const id of initialIds) {
+      if (!catalogIds.has(id) && !await needsInitialTrack(id)) await deleteSavedTrack(id);
+    }
     initialTracksStatus.hidden = true;
-    return;
+  } catch (error) {
+    console.error("Ошибка обновления встроенных треков:", error);
+    initialTracksStatus.hidden = false;
+    initialTracksStatus.textContent = "Обновление встроенных треков не завершено. Проверь подключение и нажми «Обновить треки» ещё раз.";
+  } finally {
+    if (!currentObjectUrl && currentTrackId) await restoreLastTrack();
+    await renderSavedTracks(false);
+    renderMarkers();
+    setInitialTracksBusy(false);
+    updateInitialTracksButton.textContent = "Обновить треки";
   }
-  for (const preset of catalog) {
-    if (isInitialTrackDeleted(loadInitialSyncState(), preset)) continue;
-    await migrateInitialTrack(preset);
-    const prepared = await loadInitialTrack(preset);
-    await applyInitialTrackUpdate(preset, prepared);
-  }
-  initialTracksStatus.hidden = true;
 }
 
-async function applyInitialTrackUpdate(preset, { track, markers }) {
+async function applyInitialTrackUpdate({ track, markers }) {
   const db = await dbPromise;
   let updated = null;
   let selected = false;
@@ -472,8 +469,7 @@ async function applyInitialTrackUpdate(preset, { track, markers }) {
       const request = store.get(track.id);
       request.onsuccess = () => {
         try {
-          const state = loadInitialSyncState();
-          if (!state?.enabled || isInitialTrackDeleted(state, preset)) return;
+          const state = loadInitialSyncState() || { tracks: {} };
           const current = request.result;
           const contentChanged = !current || current.initialAudioHash !== track.initialAudioHash || current.initialMarkersHash !== track.initialMarkersHash;
           const metadataChanged = !current || current.name !== track.name || current.initialDisplayName !== track.initialDisplayName;
@@ -513,27 +509,6 @@ async function applyInitialTrackUpdate(preset, { track, markers }) {
   }
 }
 
-function showInitialSyncError(error) {
-  console.error("Ошибка обновления начальных треков:", error);
-  initialTracksStatus.hidden = false;
-  initialTracksStatus.textContent = "Не удалось обновить начальные треки. Сохранённые файлы доступны; обновление повторится при следующем открытии.";
-}
-
-async function syncInitialTracksOnReturn() {
-  if (initialTracksBusy || loadInitialSyncState()?.enabled === false) return;
-  setInitialTracksBusy(true);
-  try {
-    await syncInitialTracksOnOpen();
-  } catch (error) {
-    showInitialSyncError(error);
-  } finally {
-    if (!currentObjectUrl && currentTrackId) await restoreLastTrack();
-    await renderSavedTracks(false);
-    renderMarkers();
-    setInitialTracksBusy(false);
-  }
-}
-
 async function needsInitialTrack(id) {
   const db = await dbPromise;
 
@@ -546,7 +521,7 @@ async function needsInitialTrack(id) {
 
 function setInitialTracksBusy(busy) {
   initialTracksBusy = busy;
-  [emptyInitialTracksButton, loadInitialTracksButton, resetTracksButton, addTrackButton].forEach((button) => {
+  [emptyInitialTracksButton, loadInitialTracksButton, updateInitialTracksButton, resetTracksButton, addTrackButton].forEach((button) => {
     button.disabled = busy;
   });
 }
@@ -629,12 +604,10 @@ async function initializeInitialTracks() {
     const catalogResponse = await fetchInitialAsset("./initial-tracks.json");
     const catalog = await catalogResponse.json();
     await navigator.locks.request(MARKERS_STORAGE_KEY, () => {
-      const state = loadInitialSyncState() || { enabled: true, tracks: {} };
-      state.enabled = true;
+      const state = loadInitialSyncState() || { tracks: {} };
       for (const preset of catalog) {
         for (const id of [preset.id, ...(preset.legacyIds || [])]) {
           state.tracks[id] ||= {};
-          delete state.tracks[id].deleted;
         }
       }
       localStorage.setItem(INITIAL_TRACKS_SYNC_KEY, JSON.stringify(state));
@@ -713,7 +686,6 @@ async function resetTracksToDefaults() {
             writeStorage(MARKERS_STORAGE_KEY, JSON.stringify(defaultMarkers));
             writeStorage(LAST_TRACK_KEY, firstTrack.id);
             writeStorage(INITIAL_TRACKS_SYNC_KEY, JSON.stringify({
-              enabled: true,
               tracks: Object.fromEntries(prepared.map(({ track }) => [track.id, initialTrackVersion(track)]))
             }));
           } catch (error) {
@@ -802,15 +774,16 @@ async function deleteTrackFromDb(trackId) {
   const db = await dbPromise;
   await navigator.locks.request(MARKERS_STORAGE_KEY, async () => {
     await commitTrackChanges(db, ({ store, writeStorage, fail }) => {
-      const request = store.delete(trackId);
+      const request = store.get(trackId);
       request.onsuccess = () => {
         try {
+          store.delete(trackId);
           const latest = loadMarkersByTrack();
           delete latest[trackId];
           writeStorage(MARKERS_STORAGE_KEY, JSON.stringify(latest));
-          const state = loadInitialSyncState();
-          if (state?.tracks[trackId]) {
-            state.tracks[trackId].deleted = true;
+          const state = loadInitialSyncState() || { tracks: {} };
+          if (state.tracks[trackId] || request.result?.initialAudioHash) {
+            state.tracks[trackId] = { ...state.tracks[trackId], deleted: true };
             writeStorage(INITIAL_TRACKS_SYNC_KEY, JSON.stringify(state));
           }
           if (localStorage.getItem(LAST_TRACK_KEY) === trackId) writeStorage(LAST_TRACK_KEY, null);
@@ -974,8 +947,14 @@ async function deleteSavedTrack(trackId) {
   if (trackId === currentTrackId) trackSelectionVersion += 1;
   cancelTrackSwitch(trackId !== currentTrackId);
   await deleteTrackFromDb(trackId);
+  removeCachedTrack(trackId);
+  await renderSavedTracks(false);
+  renderMarkers();
+}
+
+function removeCachedTrack(trackId) {
+  cancelTrackSwitch(trackId !== currentTrackId);
   savedTracks = savedTracks.filter((track) => track.id !== trackId);
-  if (pendingTrackSwitch?.track?.id === trackId) cancelTrackSwitch(true);
 
   if (previousTrackPosition?.id === trackId) {
     clearTimeout(previousTrackTimer);
@@ -983,14 +962,11 @@ async function deleteSavedTrack(trackId) {
   }
 
   if (trackId === currentTrackId) {
-    localStorage.removeItem(LAST_TRACK_KEY);
     currentTrackId = null;
-
     if (currentObjectUrl) {
       URL.revokeObjectURL(currentObjectUrl);
       currentObjectUrl = null;
     }
-
     playbackStartTime = 0;
     currentFileName = "";
     audio.removeAttribute("src");
@@ -1000,9 +976,6 @@ async function deleteSavedTrack(trackId) {
     updatePlayerTime();
     showView("library");
   }
-
-  await renderSavedTracks(false);
-  renderMarkers();
 }
 
 function getTrackBlob(track) {
@@ -1684,6 +1657,7 @@ preRollSeconds.addEventListener("input", () => {
 
 emptyInitialTracksButton.addEventListener("click", initializeInitialTracks);
 loadInitialTracksButton.addEventListener("click", initializeInitialTracks);
+updateInitialTracksButton.addEventListener("click", updateInitialTracks);
 
 exportMarkers.addEventListener("click", exportMarkersToJson);
 
@@ -1788,7 +1762,11 @@ async function refreshStoredInitialTracks() {
   await navigator.locks.request(MARKERS_STORAGE_KEY, async () => {
     const state = loadInitialSyncState();
     for (const [id, version] of Object.entries(state?.tracks || {})) {
-      if (!version.audioHash || version.deleted) continue;
+      if (version.deleted) {
+        if (savedTracks.some((track) => track.id === id) && !await getTrackFromDb(id)) removeCachedTrack(id);
+        continue;
+      }
+      if (!version.audioHash) continue;
       const cached = savedTracks.find((track) => track.id === id);
       if (cached?.initialAudioHash === version.audioHash && cached?.initialMarkersHash === version.markersHash
         && cached?.name === version.name && cached?.initialDisplayName === version.initialDisplayName) continue;
@@ -1808,12 +1786,4 @@ window.addEventListener("storage", (event) => {
   if (event.key === MARKERS_STORAGE_KEY || event.key === INITIAL_TRACKS_SYNC_KEY || event.key === null) {
     refreshStoredInitialTracks().catch((error) => console.error("Не удалось обновить данные другой вкладки:", error));
   }
-});
-
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") syncInitialTracksOnReturn();
-});
-
-window.addEventListener("pageshow", (event) => {
-  if (event.persisted) syncInitialTracksOnReturn();
 });

@@ -46,7 +46,7 @@ async function loadRotateVersion(page, variant = "current") {
   await expect(page.locator("#initialTracksStatus")).toBeHidden();
   await page.unroute("**/tracks/rotate.mp3");
   await page.unroute("**/tracks/rotate.json");
-  return { entries, currentAudio, currentMarkers };
+  return { entries, currentAudio, currentMarkers, oldAudio, oldMarkers };
 }
 
 async function expectCurrentAudio(page, expectedAudio) {
@@ -61,6 +61,34 @@ async function expectCurrentAudio(page, expectedAudio) {
   });
   expect(actual).toEqual({ byteLength: expectedAudio.length, hash: sha256(expectedAudio) });
   expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(true);
+}
+
+async function runInitialTracksAction(page, button, count) {
+  await openSideMenu(page);
+  await page.locator(button).click();
+  await expect(page.locator(button)).toBeEnabled();
+  await expect(page.locator("#initialTracksStatus")).toBeHidden();
+  await expect(page.locator("#trackList > .track-row")).toHaveCount(count);
+  await expect(page.locator("#sideMenu")).toHaveClass(/open/);
+  await page.locator("#closeMenu").click();
+}
+
+async function addPersonalTrack(page) {
+  await page.locator("#audioFile").setInputFiles({
+    name: "Personal.mp3", mimeType: "audio/mpeg", buffer: await readFile(path.join(root, "tracks/loco.mp3"))
+  });
+  await expect(page.locator("#trackName")).toHaveText("Personal");
+  await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
+  await readyAudio(page);
+  await pauseAudio(page);
+  const id = await selectedId(page);
+  const markers = [{ label: "Личная запись", time: 9 }];
+  await openSideMenu(page);
+  await importJson(page, markers);
+  await expect.poll(async () => (await markerStorage(page))[id]).toEqual(markers);
+  await page.locator("#closeMenu").click();
+  await showLibrary(page);
+  return { id, markers };
 }
 
 async function markerAction(page, label, action) {
@@ -200,6 +228,7 @@ test("начальный набор не запрашивается до явн�
   await expect(page.locator("#miniPlayer")).toBeHidden();
   await openSideMenu(page);
   await expect(page.locator("#loadInitialTracksButton")).toBeVisible();
+  await expect(page.locator("#updateInitialTracksButton")).toBeVisible();
   await expect(page.locator("#resetTracksButton")).toBeVisible();
   await page.locator("#closeMenu").click();
   expect(requests).toEqual([]);
@@ -220,8 +249,8 @@ test("начальный набор не запрашивается до явн�
 for (const [variant, description] of [
   ["audio", "MP3 того же размера"], ["json", "JSON"], ["both", "MP3 и JSON"]
 ]) {
-  test(`автообновление rotate: ${description} меняются под прежними путями без изменения ID`, async ({ page }) => {
-    const { currentAudio, currentMarkers } = await loadRotateVersion(page, variant);
+  test(`ручное обновление rotate: ${description} меняются под прежними путями без изменения ID`, async ({ page }) => {
+    const { currentAudio, currentMarkers, oldAudio } = await loadRotateVersion(page, variant);
     await openTrack(page, rotate.name);
     await pauseAudio(page);
     await openSideMenu(page);
@@ -229,29 +258,29 @@ for (const [variant, description] of [
     await page.locator("#saveTrackName").click();
     await expect(page.locator("#saveTrackName")).toBeEnabled();
     await expect(page.locator("#trackName")).toHaveText("Мой rotate");
-    await importJson(page, [{ label: "Правка начального трека", time: 30 }]);
-    await expect.poll(async () => (await markerStorage(page))[rotate.id]).toEqual([{ label: "Правка начального трека", time: 30 }]);
+    const personalEdit = [{ label: "Правка начального трека", time: 30 }];
+    await importJson(page, personalEdit);
+    await expect.poll(async () => (await markerStorage(page))[rotate.id]).toEqual(personalEdit);
     await page.locator("#closeMenu").click();
     await showLibrary(page);
-    await page.locator("#audioFile").setInputFiles({
-      name: "Personal.mp3", mimeType: "audio/mpeg", buffer: await readFile(path.join(root, "tracks/loco.mp3"))
-    });
-    await expect(page.locator("#trackName")).toHaveText("Personal");
-    await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
-    await readyAudio(page);
-    await pauseAudio(page);
-    const personalId = await selectedId(page);
-    const personalMarkers = [{ label: "Личная запись", time: 9 }];
-    await openSideMenu(page);
-    await importJson(page, personalMarkers);
-    await expect.poll(async () => (await markerStorage(page))[personalId]).toEqual(personalMarkers);
-    await page.locator("#closeMenu").click();
-    await showLibrary(page);
+    const personal = await addPersonalTrack(page);
     await openTrack(page, "Мой rotate");
     await pauseAudio(page);
     await showLibrary(page);
+    const previousSource = await page.locator("#audio").getAttribute("src");
+    const requestedAssets = [];
+    const observeAsset = (request) => {
+      if (new URL(request.url()).pathname.startsWith("/tracks/")) requestedAssets.push(request.url());
+    };
+    page.on("request", observeAsset);
+    await runInitialTracksAction(page, "#loadInitialTracksButton", 2);
+    page.off("request", observeAsset);
+    expect(requestedAssets).toEqual([]);
+    expect((await markerStorage(page))[rotate.id]).toEqual(personalEdit);
+    expect(await page.locator("#audio").getAttribute("src")).toBe(previousSource);
+    await expectCurrentAudio(page, oldAudio);
 
-    await loadLibrary(page, { count: 2 });
+    await runInitialTracksAction(page, "#updateInitialTracksButton", 2);
     expect(await selectedId(page)).toBe(rotate.id);
     await expect(page.locator("#miniTrackName")).toHaveText("Мой rotate");
     await expect(trackRow(page, "Мой rotate")).toHaveCount(1);
@@ -259,10 +288,10 @@ for (const [variant, description] of [
     const expectedMarkers = JSON.parse(currentMarkers.toString("utf8"));
     expect(expectedMarkers).toEqual([{ label: "начало", time: 14 }]);
     expect((await markerStorage(page))[rotate.id]).toEqual(expectedMarkers);
-    expect((await markerStorage(page))[personalId]).toEqual(personalMarkers);
+    expect((await markerStorage(page))[personal.id]).toEqual(personal.markers);
     await expectCurrentAudio(page, currentAudio);
     const state = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), initialSyncKey);
-    expect(state.enabled).toBe(true);
+    expect(state).not.toHaveProperty("enabled");
     expect(state.tracks[rotate.id]).toMatchObject({ audioHash: sha256(currentAudio), markersHash: sha256(currentMarkers) });
 
     await openTrack(page, "Мой rotate");
@@ -270,40 +299,48 @@ for (const [variant, description] of [
     const laterEdit = [{ label: "Моя последующая правка", time: 33 }];
     await importJson(page, laterEdit);
     await expect.poll(async () => (await markerStorage(page))[rotate.id]).toEqual(laterEdit);
-    await loadLibrary(page, { count: 2 });
+    await page.locator("#closeMenu").click();
+    await showLibrary(page);
+    await runInitialTracksAction(page, "#updateInitialTracksButton", 2);
     expect((await markerStorage(page))[rotate.id]).toEqual(laterEdit);
-    expect((await markerStorage(page))[personalId]).toEqual(personalMarkers);
+    expect((await markerStorage(page))[personal.id]).toEqual(personal.markers);
     await expect(page.locator("#miniTrackName")).toHaveText("Мой rotate");
   });
 }
 
-test("автообновление rotate: возврат в приложение обновляет MP3 и метки без перезагрузки", async ({ page }) => {
-  const { currentAudio, currentMarkers } = await loadRotateVersion(page, "both");
+test("ручное обновление rotate: загрузка страницы и возврат не запрашивают каталог и не меняют сохранённый трек", async ({ page }) => {
+  const { currentAudio, currentMarkers, oldAudio, oldMarkers } = await loadRotateVersion(page, "both");
   await readyAudio(page);
-  expect((await markerStorage(page))[rotate.id]).toEqual([{ label: "начало", time: 12 }]);
   const previousSource = await page.locator("#audio").getAttribute("src");
-  expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
-  await page.evaluate(() => {
-    window.returnTestDocument = "same-document";
-    document.dispatchEvent(new Event("visibilitychange"));
+  const requests = [];
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith("/initial-tracks.json") || pathname.startsWith("/tracks/")) requests.push(pathname);
   });
-  await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
-  await expect(page.locator("#initialTracksStatus")).toBeHidden();
-  await expect.poll(async () => (await markerStorage(page))[rotate.id]).toEqual(JSON.parse(currentMarkers.toString("utf8")));
+  await page.evaluate(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    await new Promise(requestAnimationFrame);
+  });
+  expect(requests).toEqual([]);
+  expect(await page.locator("#audio").getAttribute("src")).toBe(previousSource);
+  expect((await markerStorage(page))[rotate.id]).toEqual(JSON.parse(oldMarkers.toString("utf8")));
+  await loadLibrary(page, { count: 1 });
+  expect(requests).toEqual([]);
+  await expectCurrentAudio(page, oldAudio);
+  expect((await markerStorage(page))[rotate.id]).toEqual(JSON.parse(oldMarkers.toString("utf8")));
+  await runInitialTracksAction(page, "#updateInitialTracksButton", 1);
   await expectCurrentAudio(page, currentAudio);
-  expect(await page.locator("#audio").getAttribute("src")).not.toBe(previousSource);
-  expect(await page.evaluate(() => window.returnTestDocument)).toBe("same-document");
+  expect((await markerStorage(page))[rotate.id]).toEqual(JSON.parse(currentMarkers.toString("utf8")));
   const duration = await page.locator("#audio").evaluate((audio) => audio.duration);
   expect(duration).toBeGreaterThan(50);
   expect(duration).toBeLessThan(60);
-  expect(await selectedId(page)).toBe(rotate.id);
-  await expect(page.locator("#trackList > .track-row")).toHaveCount(1);
 });
 
 for (const networkRecovery of [false, true]) {
-  test(`автообновление rotate: старая запись без хэшей обновляется ${networkRecovery ? "при возврате после ошибки сети" : "при открытии"}`, async ({ page }) => {
-    const { entries, currentAudio, currentMarkers } = await loadRotateVersion(page, "both");
-    await page.evaluate(async ({ id, key }) => {
+  test(`ручное обновление rotate: старая запись без хэшей обновляется ${networkRecovery ? "при явном повторе после ошибки сети" : "только по кнопке"}`, async ({ page }) => {
+    const { entries, currentAudio, currentMarkers, oldAudio } = await loadRotateVersion(page, "both");
+    await page.evaluate(async ({ id, key, networkRecovery }) => {
       await new Promise((resolve, reject) => {
         const opening = indexedDB.open("beatmarks-audio-db");
         opening.onerror = () => reject(opening.error);
@@ -325,80 +362,62 @@ for (const networkRecovery of [false, true]) {
           tx.onabort = () => { db.close(); reject(tx.error); };
         };
       });
-      localStorage.removeItem(key);
-    }, { id: rotate.id, key: initialSyncKey });
+      if (networkRecovery) localStorage.setItem(key, JSON.stringify({ enabled: false, tracks: {} }));
+      else localStorage.removeItem(key);
+    }, { id: rotate.id, key: initialSyncKey, networkRecovery });
+    if (networkRecovery) await page.route("**/initial-tracks.json", (route) => route.abort());
+    await loadLibrary(page, { count: 1 });
+    await expectCurrentAudio(page, oldAudio);
+    expect((await markerStorage(page))[rotate.id]).toEqual([{ label: "начало", time: 12 }]);
     if (networkRecovery) {
-      await page.route("**/initial-tracks.json", (route) => route.abort());
-      await page.goto("/");
-      await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
-      await expect(page.locator("#initialTracksStatus")).toBeVisible();
-      await readyAudio(page);
+      await openSideMenu(page);
+      await page.locator("#updateInitialTracksButton").click();
+      await expect(page.locator("#updateInitialTracksButton")).toBeEnabled();
+      await expect(page.locator("#initialTracksStatus")).toContainText("не завершено");
+      await expect(page.locator("#sideMenu")).toHaveClass(/open/);
+      await expectCurrentAudio(page, oldAudio);
       expect((await markerStorage(page))[rotate.id]).toEqual([{ label: "начало", time: 12 }]);
       await page.unroute("**/initial-tracks.json");
       await page.route("**/initial-tracks.json", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify(entries) }));
-      expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
-      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-      await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
-      await expect(page.locator("#initialTracksStatus")).toBeHidden();
-    } else {
-      await loadLibrary(page, { count: 1 });
+      await page.locator("#closeMenu").click();
     }
+    await runInitialTracksAction(page, "#updateInitialTracksButton", 1);
     expect(await selectedId(page)).toBe(rotate.id);
     await expect(page.locator("#miniTrackName")).toHaveText("Старый rotate");
     expect((await markerStorage(page))[rotate.id]).toEqual(JSON.parse(currentMarkers.toString("utf8")));
     await expectCurrentAudio(page, currentAudio);
-    expect((await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), initialSyncKey)).enabled).toBe(true);
+    expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), initialSyncKey)).not.toHaveProperty("enabled");
   });
 }
 
-
-test("автообновление rotate: личный MP3 не подключает начальный набор", async ({ page }) => {
-  let requestedAssets = 0;
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname.startsWith("/tracks/")) requestedAssets += 1;
-  });
-  await loadLibrary(page, { count: 0 });
-  await page.locator("#audioFile").setInputFiles({
-    name: "Personal.mp3", mimeType: "audio/mpeg", buffer: await readFile(path.join(root, "tracks/loco.mp3"))
-  });
-  await expect(page.locator("#trackName")).toHaveText("Personal");
-  await expect(page.locator("body")).not.toHaveClass(/is-opening-track/);
-  await readyAudio(page);
-  await pauseAudio(page);
-  await loadLibrary(page, { count: 1 });
-  await expect(trackRow(page, "Personal.mp3")).toBeVisible();
-  expect(requestedAssets).toBe(0);
-  expect((await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), initialSyncKey)).enabled).toBe(false);
-});
-
-for (const returning of [false, true]) {
-  test(`автообновление rotate: подключённая библиотека получает новый трек ${returning ? "при возврате после удаления выбранного" : "при открытии"}`, async ({ page }) => {
+for (const initiallyEmpty of [false, true]) {
+  test(`ручное обновление rotate: новый трек добавляется ${initiallyEmpty ? "в пустую библиотеку" : "к сохранённому набору"}`, async ({ page }) => {
     const { entries } = await loadRotateVersion(page);
-    if (returning) {
+    const added = catalog.find((track) => track.name === loco);
+    if (initiallyEmpty) {
       page.once("dialog", (dialog) => dialog.accept());
       await trackAction(page, rotate.name, "Удалить");
       await expect(page.locator("#trackList > .track-row")).toHaveCount(0);
       await expect(page.locator("#audio")).not.toHaveAttribute("src");
+      entries.splice(0, entries.length, added);
+    } else {
+      entries.push(added);
     }
-    const added = catalog.find((track) => track.name === loco);
-    entries.push(added);
-    if (returning) {
-      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-      await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
-      await expect(page.locator("#trackList > .track-row")).toHaveCount(1);
+    await runInitialTracksAction(page, "#updateInitialTracksButton", initiallyEmpty ? 1 : 2);
+    if (initiallyEmpty) {
       expect(await selectedId(page)).toBe(added.id);
       await readyAudio(page);
       expect(await page.locator("#audio").evaluate((audio) => audio.paused)).toBe(true);
     } else {
-      await loadLibrary(page, { count: 2 });
       await expect(trackRow(page, rotate.name)).toBeVisible();
+      expect(await selectedId(page)).toBe(rotate.id);
     }
     await expect(trackRow(page, added.name)).toBeVisible();
     expect((await markerStorage(page))[added.id]).toEqual(JSON.parse(await readFile(path.join(root, added.markers), "utf8")));
   });
 }
 
-test("автообновление rotate: метаданные обновляются в обеих вкладках без смены аудио", async ({ page }) => {
+test("ручное обновление rotate: метаданные обновляются в обеих вкладках без смены аудио", async ({ page }) => {
   const { entries } = await loadRotateVersion(page);
   await openTrack(page, rotate.name);
   await pauseAudio(page);
@@ -409,18 +428,14 @@ test("автообновление rotate: метаданные обновляю
   await page.locator("#closeMenu").click();
   await showLibrary(page);
   const second = await page.context().newPage();
-  await second.route("**/initial-tracks.json", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify(entries) }));
   await loadLibrary(second, { count: 1 });
   await readyAudio(page);
   await readyAudio(second);
   const sources = await Promise.all([page.locator("#audio").getAttribute("src"), second.locator("#audio").getAttribute("src")]);
   const before = await markerStorage(page);
   await page.bringToFront();
-  await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
   entries[0] = { ...rotate, name: "rotate renamed.mp3", displayName: "Обновлённый rotate" };
-  expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
+  await runInitialTracksAction(page, "#updateInitialTracksButton", 1);
   for (const [index, tab] of [page, second].entries()) {
     await expect(tab.locator("#miniTrackName")).toHaveText("Обновлённый rotate");
     await expect(trackRow(tab, "Обновлённый rotate")).toBeVisible();
@@ -430,25 +445,61 @@ test("автообновление rotate: метаданные обновляю
   }
 });
 
-test("автообновление rotate: удалённый трек пропускается до явной ручной загрузки", async ({ page }) => {
-  const { currentMarkers } = await loadRotateVersion(page);
-  page.once("dialog", (dialog) => dialog.accept());
-  await trackAction(page, rotate.name, "Удалить");
-  await expect(page.locator("#trackList > .track-row")).toHaveCount(0);
-  let requestedAssets = 0;
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname.startsWith("/tracks/")) requestedAssets += 1;
+for (const button of ["#loadInitialTracksButton", "#updateInitialTracksButton"]) {
+  test(`ручное обновление rotate: удалённый трек восстанавливается по ${button}`, async ({ page }) => {
+    const { currentMarkers } = await loadRotateVersion(page);
+    page.once("dialog", (dialog) => dialog.accept());
+    await trackAction(page, rotate.name, "Удалить");
+    await expect(page.locator("#trackList > .track-row")).toHaveCount(0);
+    const requests = [];
+    page.on("request", (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (pathname.endsWith("/initial-tracks.json") || pathname.startsWith("/tracks/")) requests.push(pathname);
+    });
+    await loadLibrary(page, { count: 0 });
+    expect(requests).toEqual([]);
+    await runInitialTracksAction(page, button, 1);
+    expect((await markerStorage(page))[rotate.id]).toEqual(JSON.parse(currentMarkers.toString("utf8")));
+    expect(await selectedId(page)).toBe(rotate.id);
   });
-  await loadLibrary(page, { count: 0 });
-  expect(requestedAssets).toBe(0);
-  const state = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), initialSyncKey);
-  expect(state.tracks[rotate.id].deleted).toBe(true);
-  await page.locator("#emptyInitialTracksButton").click();
-  await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
-  await expect(page.locator("#trackList > .track-row")).toHaveCount(1);
-  expect((await markerStorage(page))[rotate.id]).toEqual(JSON.parse(currentMarkers.toString("utf8")));
-  const restored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), initialSyncKey);
-  expect(restored.tracks[rotate.id].deleted).toBeFalsy();
+}
+
+test("ручное обновление rotate: исключённый из каталога трек удаляется только после успешного обновления", async ({ page }) => {
+  const { entries } = await loadRotateVersion(page);
+  const retained = catalog.find((track) => track.name === loco);
+  entries.push(retained);
+  await runInitialTracksAction(page, "#loadInitialTracksButton", 2);
+  const personal = await addPersonalTrack(page);
+  await openTrack(page, rotate.name);
+  await pauseAudio(page);
+  await showLibrary(page);
+  const previousSource = await page.locator("#audio").getAttribute("src");
+  const previousMarkers = await markerStorage(page);
+  entries.splice(0, 1);
+  await page.route("**/tracks/loco.mp3", (route) => route.abort());
+  await openSideMenu(page);
+  await page.locator("#updateInitialTracksButton").click();
+  await expect(page.locator("#updateInitialTracksButton")).toBeEnabled();
+  await expect(page.locator("#initialTracksStatus")).toContainText("не завершено");
+  await expect(page.locator("#sideMenu")).toHaveClass(/open/);
+  await expect(page.locator("#trackList > .track-row")).toHaveCount(3);
+  expect(await markerStorage(page)).toEqual(previousMarkers);
+  expect(await page.locator("#audio").getAttribute("src")).toBe(previousSource);
+  await page.unroute("**/tracks/loco.mp3");
+  await page.locator("#updateInitialTracksButton").click();
+  await expect(page.locator("#updateInitialTracksButton")).toBeEnabled();
+  await expect(page.locator("#initialTracksStatus")).toBeHidden();
+  await expect(page.locator("#trackList > .track-row")).toHaveCount(2);
+  await expect(trackRow(page, rotate.name)).toHaveCount(0);
+  await expect(trackRow(page, retained.name)).toBeVisible();
+  await expect(trackRow(page, "Personal.mp3")).toBeVisible();
+  expect((await markerStorage(page))[rotate.id]).toBeUndefined();
+  expect((await markerStorage(page))[retained.id]).toEqual(previousMarkers[retained.id]);
+  expect((await markerStorage(page))[personal.id]).toEqual(personal.markers);
+  expect(await selectedId(page)).toBeNull();
+  await expect(page.locator("#audio")).not.toHaveAttribute("src");
+  await expect(page.locator("#libraryView")).toBeVisible();
+  await expect(page.locator("#miniPlayer")).toBeHidden();
 });
 
 test("боковое меню удерживает фокус и возвращает его после Escape", async ({ page }) => {
@@ -478,6 +529,7 @@ test("контекстное меню переименовывает и удал
   await expect(page.locator("#librarySettings")).toBeVisible();
   await expect(page.locator("#resetTracksButton")).toBeVisible();
   await expect(page.locator("#loadInitialTracksButton")).toBeVisible();
+  await expect(page.locator("#updateInitialTracksButton")).toBeVisible();
   await expect(page.locator("#trackSettings")).toBeHidden();
   await expect(page.locator("#jsonActions")).toBeHidden();
   await page.locator("#closeMenu").click();
@@ -640,7 +692,6 @@ for (const failure of ["cancel", "network", "abort"]) {
       expect(written.selectedId).toBe(first.id);
       expect(written.markers).not.toEqual(before.markers);
     }
-    if (failure === "network") await page.unroute(`**/${last.audio.replace(/^\.\//, "")}`);
     await loadLibrary(page);
     expect(await savedResetState(page)).toEqual(before);
   });
@@ -678,6 +729,7 @@ test("повтор ручной загрузки продолжает части
   await expect(page.locator("#trackList > .track-row")).toHaveCount(0);
   await expect(page.locator("#emptyInitialTracksButton")).toBeVisible();
   expect((await markerStorage(page))[firstId]).toBeUndefined();
+  await loadLibrary(page, { count: 0 });
   await page.unroute("**/tracks/loco.mp3");
   await page.locator("#emptyInitialTracksButton").click();
   await expect(page.locator("#trackList > .track-row")).toHaveCount(catalog.length);
@@ -1185,15 +1237,11 @@ for (const [duplicate, canonicalSelected] of [[false, false], [true, false], [tr
   test(`ручная миграция старого ID ${duplicate ? "объединяет дубликаты" : "сохраняет запись"} при выборе ${canonicalSelected ? "канонической" : "старой"} записи`, async ({ page }) => {
     const preset = catalog.find((track) => track.legacyIds?.length);
     const legacyId = preset.legacyIds[0];
-    const initialHashes = {
-      initialAudioHash: sha256(await readFile(path.join(root, preset.audio))),
-      initialMarkersHash: sha256(await readFile(path.join(root, preset.markers)))
-    };
     const legacyMarkers = [{ label: "Общая", time: 12 }, { label: "Из старой записи", time: 24 }];
     const canonicalMarkers = [{ label: "Общая", time: 12 }, { label: "Из новой записи", time: 36 }];
     await page.route("**/app.js", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
     await page.goto("/");
-    await page.evaluate(async ({ preset, duplicate, canonicalSelected, legacyMarkers, canonicalMarkers, initialHashes }) => {
+    await page.evaluate(async ({ preset, duplicate, canonicalSelected, legacyMarkers, canonicalMarkers }) => {
       const data = await (await fetch(preset.audio)).arrayBuffer();
       const legacyId = preset.legacyIds[0];
       await new Promise((resolve, reject) => {
@@ -1204,18 +1252,17 @@ for (const [duplicate, canonicalSelected] of [[false, false], [true, false], [tr
           const db = opening.result;
           const tx = db.transaction("tracks", "readwrite");
           const store = tx.objectStore("tracks");
-          store.put({ id: legacyId, name: preset.name, displayName: "Мой старый трек", lastModified: preset.lastModified, savedAt: "2026-01-01", ...initialHashes, data });
-          if (duplicate) store.put({ id: preset.id, name: canonicalSelected ? preset.name : preset.displayName, displayName: canonicalSelected ? preset.displayName : "Каноническое название", lastModified: preset.lastModified, savedAt: "2026-01-02", ...initialHashes, data });
+          store.put({ id: legacyId, name: preset.name, displayName: "Мой старый трек", lastModified: preset.lastModified, savedAt: "2026-01-01", data });
+          if (duplicate) store.put({ id: preset.id, name: canonicalSelected ? preset.name : preset.displayName, displayName: canonicalSelected ? preset.displayName : "Каноническое название", lastModified: preset.lastModified, savedAt: "2026-01-02", data });
           tx.oncomplete = () => { db.close(); resolve(); };
           tx.onerror = () => reject(tx.error);
         };
       });
-      localStorage.setItem("beatmarks-initial-tracks-sync-v1", JSON.stringify({ enabled: false, tracks: {} }));
       localStorage.setItem("beatmarks-last-track-id", canonicalSelected ? preset.id : legacyId);
       localStorage.setItem("beatmarks-markers-v2", JSON.stringify({
         [legacyId]: legacyMarkers, ...(duplicate ? { [preset.id]: canonicalMarkers } : {})
       }));
-    }, { preset, duplicate, canonicalSelected, legacyMarkers, canonicalMarkers, initialHashes });
+    }, { preset, duplicate, canonicalSelected, legacyMarkers, canonicalMarkers });
     await page.unroute("**/app.js");
     await loadLibrary(page, { count: duplicate ? 2 : 1 });
     expect(await selectedId(page)).toBe(canonicalSelected ? preset.id : legacyId);

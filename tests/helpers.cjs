@@ -27,7 +27,6 @@ async function loadLibrary(page, { count = catalog.length, seed = false } = {}) 
   }
   await expect(page.locator("#trackList > .track-row")).toHaveCount(count);
   await expect(page.locator("#initialTracksStatus")).toBeHidden();
-  await expect(page.locator("#loadInitialTracksButton")).toBeEnabled();
   if (count === 0) await expect(page.locator("#emptyInitialTracksButton")).toBeVisible();
   else await expect(page.locator("#emptyInitialTracksButton")).toBeHidden();
 }
